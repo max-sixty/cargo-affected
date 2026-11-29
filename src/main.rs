@@ -1,7 +1,7 @@
 //! cargo-affected: Run only the tests affected by your changes.
 //!
-//! Uses LLVM coverage data to map each test to the source files it touches,
-//! then queries git for changed files to select which tests to rerun.
+//! Uses LLVM coverage data to map each test to the source-line ranges it
+//! touches, then reruns only the tests whose ranges overlap `git diff` hunks.
 
 mod collect;
 mod config;
@@ -107,7 +107,7 @@ enum Action {
         #[arg(last = true)]
         nextest_args: Vec<String>,
     },
-    /// Clear stored coverage data from target/affected/coverage.db.
+    /// Clear stored coverage data and leftover staging dirs under target/affected/.
     Clean,
 }
 
