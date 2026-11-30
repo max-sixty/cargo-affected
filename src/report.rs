@@ -419,9 +419,10 @@ pub(crate) fn build_changed_file_inputs(
 }
 
 /// Final stderr line a CI consumer can grep to track selection ratios
-/// over time. Format depends on cache status; per the design doc, miss
-/// statuses get `mode=full-suite`; hit statuses get the selection ratio
-/// plus divergence detail when any sha is non-Equal.
+/// over time. Format depends on cache status: miss statuses and
+/// `forced-all` get `mode=full-suite` (`miss-no-reachable-sha` adds
+/// `missing_shas`); hit statuses get the selection ratio, plus divergence
+/// detail on `hit-with-divergence`.
 ///
 /// `selection` is `(selected_count, total_reachable_known)` — `None` on
 /// full-suite paths where no listing happened.
@@ -571,8 +572,8 @@ impl Report {
 
 /// Compose the cache section. `current_components` is `Option` so the
 /// full-suite path can omit them when we never even computed a
-/// fingerprint; absent components imply an empty diff against every
-/// stored snapshot (every label diffs).
+/// fingerprint; absent components are diffed as an empty set, so every
+/// stored snapshot's labels all count as differing.
 fn build_cache(
     status: CacheStatus,
     current_fingerprint: Option<String>,
