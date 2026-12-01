@@ -317,6 +317,47 @@ impl ProjectRoot {
     }
 }
 
+impl ProjectRoot {
+    /// The crate root of every `[[bin]]` target in the workspace, keyed by
+    /// `(package id, target name)` — the pair nextest's `non-test-binaries`
+    /// names each Cargo-built executable by.
+    ///
+    /// A test that runs one of these executables (through `CARGO_BIN_EXE_*`)
+    /// depends on its crate root the way it depends on its own: a `mod` or
+    /// `use` there changes what the executable does without touching any
+    /// function the test reached. `collect` attaches the root as a sentinel
+    /// to a test with evidence that it ran that executable.
+    pub(crate) fn bin_crate_roots(
+        &self,
+        git_prefix: &Path,
+    ) -> BTreeMap<(String, String), Utf8PathBuf> {
+        let keys = DbKeys {
+            root: &self.workspace_root,
+            git_prefix,
+        };
+        let mut out = BTreeMap::new();
+        let Some(packages) = self.metadata.get("packages").and_then(|v| v.as_array()) else {
+            return out;
+        };
+        for pkg in packages {
+            let Some(id) = pkg.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(targets) = pkg.get("targets").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for target in targets {
+                if let Some(parsed) = parse_target(target, &keys) {
+                    if parsed.kind == TargetKind::Bin {
+                        out.insert((id.to_string(), parsed.name), parsed.src_path);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A target's role for sentinel scoping. Mirrors the cargo-target kinds
 /// nextest considers test-runnable; everything else (custom-build, examples,
 /// benches) is dropped at parse time.

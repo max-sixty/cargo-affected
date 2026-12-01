@@ -22,6 +22,13 @@
 //! `CARGO_AFFECTED_RESULTS_DIR`, and delete the per-test profraw dir before
 //! exiting. `collect` reads those result files once nextest finishes.
 //!
+//! A Cargo-built executable the test runs inherits `LLVM_PROFILE_FILE`, so
+//! its profile lands in the same directory under its own pid and module
+//! signature, and the merge folds it in. Its own functions are absent from the
+//! test binary's map; the shim passes them back as
+//! [`TestOutcome::Collected::unattributed`] for `collect` to resolve against
+//! the executables' maps.
+//!
 //! The function map is the half of the answer that doesn't vary per test —
 //! where each instrumented function lives in the source — so `collect` derives
 //! it once per binary and leaves it under `CARGO_AFFECTED_FUNCTION_MAPS_DIR` for
@@ -95,8 +102,19 @@ pub(crate) struct TestResult {
 /// empty-`mappings` guard in `collect`.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum TestOutcome {
-    Collected { ranges: BTreeSet<HitRange> },
-    Skipped { reason: String },
+    Collected {
+        ranges: BTreeSet<HitRange>,
+        /// Functions the test's processes executed that its own binary's map
+        /// lacks, recorded only when a process other than the test wrote a
+        /// profile — a Cargo-built executable it spawned, say. `collect`
+        /// resolves them against the executables' maps
+        /// ([`coverage::ExecutableMaps`]); most are dependency code and
+        /// resolve to nothing.
+        unattributed: Vec<String>,
+    },
+    Skipped {
+        reason: String,
+    },
 }
 
 /// Entry point. `args` is everything after `runner-shim` on argv:
@@ -271,10 +289,27 @@ fn extract(dir: &Path, binary: &Path, env: &CoverageEnv) -> TestOutcome {
         }
     };
 
+    // One profile per process that ran instrumented code: the test's own, and
+    // one for each instrumented descendant. Only a descendant can have run
+    // functions outside the test binary's map that the project owns, so a
+    // lone profile leaves nothing for `collect` to resolve.
+    let unattributed = if profraw_files.len() > 1 {
+        executed
+            .iter()
+            .filter(|name| !map.functions.contains_key(**name))
+            .map(|name| name.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     match coverage::hit_ranges(&executed, &map.functions)
         .with_context(|| format!("joining against {}", binary.display()))
     {
-        Ok(ranges) => TestOutcome::Collected { ranges },
+        Ok(ranges) => TestOutcome::Collected {
+            ranges,
+            unattributed,
+        },
         Err(e) => TestOutcome::Skipped {
             reason: format!("{e:#}"),
         },
@@ -554,7 +589,10 @@ mod tests {
             results,
             "my-crate::tests",
             "math::adds",
-            TestOutcome::Collected { ranges },
+            TestOutcome::Collected {
+                ranges,
+                unattributed: vec!["child::main".into()],
+            },
         );
 
         let path = results
@@ -565,7 +603,11 @@ mod tests {
         assert_eq!(parsed.binary_id, "my-crate::tests");
         assert_eq!(parsed.test_name, "math::adds");
         match parsed.outcome {
-            TestOutcome::Collected { ranges } => {
+            TestOutcome::Collected {
+                ranges,
+                unattributed,
+            } => {
+                assert_eq!(unattributed, ["child::main"]);
                 assert_eq!(ranges.len(), 1);
                 let r = ranges.iter().next().unwrap();
                 assert_eq!(r.file, "src/lib.rs");

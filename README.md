@@ -78,6 +78,10 @@ nextest run`: always at least as safe.
    per-test `LLVM_PROFILE_FILE`.
 4. For each test, `llvm-profdata` merges its profraw into the list of
    functions it executed, and those are looked up in the map from step 2.
+   A workspace `[[bin]]` the test runs (`CARGO_BIN_EXE_*`, and anything that
+   runs in turn) inherits the test's `LLVM_PROFILE_FILE`; its functions are
+   looked up in that executable's own map, and its `main.rs` joins the
+   test's crate roots.
 5. Per `(test, file, function)`, the min/max line span is stored in
    `target/affected/coverage.db` (SQLite), keyed by a fingerprint of
    `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, and
@@ -129,6 +133,10 @@ CI should still run the full suite.
 - **Proc-macro crate source.** A proc-macro's own source files compile into
   a host dylib, not the test binary, so editing a proc-macro crate won't
   reselect its downstream tests.
+- **Subprocesses that drop the profile.** A spawned executable reports
+  coverage only if it is instrumented and keeps `LLVM_PROFILE_FILE` in its
+  environment, and exits normally: a child run with `env_clear()`, or one
+  killed by a signal, contributes nothing.
 - **External state.** Tests that read env vars, filesystem state, or the
   network can change outcome without any source file changing.
 

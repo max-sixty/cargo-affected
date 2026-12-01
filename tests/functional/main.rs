@@ -39,6 +39,7 @@ mod partition;
 mod remapped_paths;
 mod report_json;
 mod run;
+mod spawned_executable;
 mod structural;
 mod workspace;
 
