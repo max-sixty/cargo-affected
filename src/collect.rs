@@ -30,13 +30,15 @@
 //!    `CRATE_ROOT_SENTINEL_END`) so any hunk in one of those files
 //!    overlaps and re-selects the test.
 //! 3. `cargo nextest list --message-format json`, with `-C instrument-coverage`
-//!    in RUSTFLAGS, to enumerate every binary and every testcase. This builds
-//!    the instrumented binaries, so the `run` below is a cache hit.
+//!    appended to the user's rustflags (`CARGO_ENCODED_RUSTFLAGS` when set,
+//!    else `RUSTFLAGS` — see [`coverage_rustflags`]), to enumerate every
+//!    binary and every testcase. This builds the instrumented binaries, so the
+//!    `run` below is a cache hit.
 //! 4. Export each participating binary's coverage map **once**, with
 //!    `llvm-cov export` against an empty profile, and leave it under
 //!    `CARGO_AFFECTED_FUNCTION_MAPS_DIR`. This is the expensive half of extraction
 //!    and it doesn't vary per test — see [`write_function_maps`].
-//! 5. `cargo nextest run` with the same RUSTFLAGS and the runner wired in via
+//! 5. `cargo nextest run` with the same rustflags and the runner wired in via
 //!    `--config`. nextest handles parallelism and progress. Each test
 //!    invocation gets its `binary_id` straight from `NEXTEST_BINARY_ID` — the
 //!    runner shim doesn't need to map paths.
@@ -201,11 +203,10 @@ pub(crate) fn collect(
         })
         .collect();
 
-    let mut rustflags = std::env::var("RUSTFLAGS").unwrap_or_default();
-    if !rustflags.is_empty() {
-        rustflags.push(' ');
-    }
-    rustflags.push_str("-C instrument-coverage");
+    let rustflags = coverage_rustflags(
+        std::env::var_os("CARGO_ENCODED_RUSTFLAGS"),
+        std::env::var("RUSTFLAGS").unwrap_or_default(),
+    )?;
 
     // List first. Gives us the stable (package, target, kind) → binary_id map
     // we'll use to disambiguate same-basename binaries (e.g. two crates with
@@ -308,7 +309,7 @@ pub(crate) fn collect(
         // failure in `handle_no_results` using the diff plan's live-vs-phantom
         // split, not nextest's exit code.
         .arg("--no-tests=warn")
-        .env("RUSTFLAGS", &rustflags)
+        .env(rustflags.var, &rustflags.value)
         // The runner shim extracts each test's coverage in-process and writes
         // a result file; it needs the staging locations, llvm-profdata, and
         // the function maps exported above. Names are shared constants so the
@@ -1213,11 +1214,62 @@ pub(crate) struct BinaryEntry {
     pub(crate) binary_path: PathBuf,
 }
 
+/// A rustflags environment variable to set on a cargo child: which one, and
+/// its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RustFlags {
+    pub(crate) var: &'static str,
+    pub(crate) value: String,
+}
+
+/// The user's rustflags with `-C instrument-coverage` appended, in whichever
+/// variable cargo will actually read.
+///
+/// Cargo takes `CARGO_ENCODED_RUSTFLAGS` in preference to `RUSTFLAGS`: once the
+/// encoded variable is set — even to the empty string, which means "no flags"
+/// — `RUSTFLAGS` is ignored. Appending to `RUSTFLAGS` alone would then leave
+/// the build uninstrumented. The encoded form separates arguments with the
+/// ASCII unit separator (`\x1f`) so an argument may contain spaces; the
+/// coverage flags are appended as two more `\x1f`-separated arguments,
+/// leaving the user's argument boundaries untouched.
+///
+/// `encoded` and `plain` are the values of `CARGO_ENCODED_RUSTFLAGS` and
+/// `RUSTFLAGS`, passed in so the precedence is testable without mutating the
+/// process environment.
+pub(crate) fn coverage_rustflags(
+    encoded: Option<std::ffi::OsString>,
+    plain: String,
+) -> Result<RustFlags> {
+    if let Some(encoded) = encoded {
+        let Ok(mut value) = encoded.into_string() else {
+            bail!("CARGO_ENCODED_RUSTFLAGS is not valid UTF-8");
+        };
+        if !value.is_empty() {
+            value.push('\x1f');
+        }
+        value.push_str("-C\x1finstrument-coverage");
+        return Ok(RustFlags {
+            var: "CARGO_ENCODED_RUSTFLAGS",
+            value,
+        });
+    }
+    let mut value = plain;
+    if !value.is_empty() {
+        value.push(' ');
+    }
+    value.push_str("-C instrument-coverage");
+    Ok(RustFlags {
+        var: "RUSTFLAGS",
+        value,
+    })
+}
+
 /// Enumerate all tests via `cargo nextest list --message-format json`.
 ///
-/// `rustflags_override` sets RUSTFLAGS in the child env (collect passes
-/// `-C instrument-coverage`; run/status leave it `None` to inherit the user's
-/// environment). `build_dir`, when set, routes build artifacts into that
+/// `rustflags_override` sets the rustflags variable cargo will read in the
+/// child env (collect passes the user's flags plus `-C instrument-coverage`,
+/// see [`coverage_rustflags`]; run/status leave it `None` to inherit the
+/// user's environment). `build_dir`, when set, routes build artifacts into that
 /// directory (via `--target-dir`) and points LLVM_PROFILE_FILE at the same
 /// directory so build-script profraws land alongside cargo's debug/ tree
 /// rather than in the project root. Only collect passes this — run/status
@@ -1239,7 +1291,7 @@ pub(crate) struct BinaryEntry {
 /// in `list_args` by [`splice_filter_expr`]. Leave `None` for a full listing.
 pub(crate) fn nextest_list(
     project_root: &Path,
-    rustflags_override: Option<&str>,
+    rustflags_override: Option<&RustFlags>,
     build_dir: Option<&Path>,
     list_args: &[String],
     filter_expr: Option<&str>,
@@ -1253,7 +1305,7 @@ pub(crate) fn nextest_list(
         .stderr(Stdio::inherit())
         .current_dir(project_root);
     if let Some(rf) = rustflags_override {
-        cmd.env("RUSTFLAGS", rf);
+        cmd.env(rf.var, &rf.value);
     }
     if let Some(dir) = build_dir {
         cmd.arg("--target-dir").arg(dir);
@@ -1479,6 +1531,37 @@ fn current_target() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn coverage_rustflags_extends_encoded_flags_when_set() {
+        let rf = coverage_rustflags(
+            Some("--cfg\x1fprobe=\"a b\"".into()),
+            "-C opt-level=3".into(),
+        )
+        .unwrap();
+        assert_eq!(rf.var, "CARGO_ENCODED_RUSTFLAGS");
+        // The user's argument containing a space stays one argument.
+        assert_eq!(
+            rf.value.split('\x1f').collect::<Vec<_>>(),
+            ["--cfg", "probe=\"a b\"", "-C", "instrument-coverage"]
+        );
+    }
+
+    #[test]
+    fn coverage_rustflags_set_but_empty_encoded_still_wins() {
+        // Cargo reads a set-but-empty CARGO_ENCODED_RUSTFLAGS as "no flags"
+        // and ignores RUSTFLAGS, so the coverage flags must go there.
+        let rf = coverage_rustflags(Some("".into()), "-C opt-level=3".into()).unwrap();
+        assert_eq!(rf.var, "CARGO_ENCODED_RUSTFLAGS");
+        assert_eq!(rf.value, "-C\x1finstrument-coverage");
+    }
+
+    #[test]
+    fn coverage_rustflags_appends_to_rustflags_when_encoded_unset() {
+        let rf = coverage_rustflags(None, "-C opt-level=3".into()).unwrap();
+        assert_eq!(rf.var, "RUSTFLAGS");
+        assert_eq!(rf.value, "-C opt-level=3 -C instrument-coverage");
+    }
+
     use super::*;
 
     #[test]
