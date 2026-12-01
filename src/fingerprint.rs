@@ -2,7 +2,8 @@
 //!
 //! Produces a stable hash of every input that would globally invalidate cached
 //! coverage data: `Cargo.lock`, all workspace `Cargo.toml` files, the rustc
-//! version, and build-flag env vars. Stored alongside each `(test, file)`
+//! version, and build-flag env vars (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`
+//! when set, `CARGO_BUILD_TARGET`). Stored alongside each `(test, file)`
 //! mapping so queries scoped to the current fingerprint naturally miss when
 //! any tracked input has changed — no explicit invalidation path needed.
 //!
@@ -40,7 +41,7 @@ pub(crate) struct Fingerprint {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FingerprintComponent {
     /// Stable label (`cargo_lock`, `manifest:Cargo.toml`, `rustc`,
-    /// `RUSTFLAGS`, `CARGO_BUILD_TARGET`).
+    /// `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` when set, `CARGO_BUILD_TARGET`).
     pub(crate) label: String,
     /// SHA-256 hex digest of this component's bytes alone.
     pub(crate) hash: String,
@@ -101,6 +102,17 @@ fn collect_inputs(project: &ProjectRoot) -> Result<Vec<(String, Vec<u8>)>> {
 
     inputs.push(("rustc".to_string(), rustc_version_bytes()?));
     inputs.push(("RUSTFLAGS".to_string(), env_var("RUSTFLAGS").into_bytes()));
+    // Cargo reads CARGO_ENCODED_RUSTFLAGS in preference to RUSTFLAGS, so it is
+    // a build input whenever it is set — including set-but-empty, which
+    // overrides a non-empty RUSTFLAGS with no flags at all. Folded in only
+    // when set, so an environment without it keeps the digest it had before
+    // this input was tracked: no recollect on upgrade.
+    if let Some(encoded) = std::env::var_os("CARGO_ENCODED_RUSTFLAGS") {
+        inputs.push((
+            "CARGO_ENCODED_RUSTFLAGS".to_string(),
+            encoded.into_encoded_bytes(),
+        ));
+    }
     inputs.push((
         "CARGO_BUILD_TARGET".to_string(),
         env_var("CARGO_BUILD_TARGET").into_bytes(),
@@ -215,10 +227,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
 
-    /// `compute` reads RUSTFLAGS / CARGO_BUILD_TARGET from the process env, and
-    /// one of these tests mutates RUSTFLAGS. cargo runs tests in parallel
-    /// threads sharing the same env, so every test that calls `compute` must
-    /// serialize on this lock.
+    /// `compute` reads RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS / CARGO_BUILD_TARGET
+    /// from the process env, and some of these tests mutate the first two.
+    /// cargo runs tests in parallel threads sharing the same env, so every test
+    /// that calls `compute` must serialize on this lock.
     fn env_lock() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         LOCK.lock().unwrap_or_else(|p| p.into_inner())
@@ -353,6 +365,41 @@ mod tests {
         Ok(())
     }
 
+    /// CARGO_ENCODED_RUSTFLAGS takes precedence over RUSTFLAGS in cargo, so
+    /// it must move the fingerprint: absent vs set-but-empty differ, and so do
+    /// two values. Unset leaves the component out entirely.
+    #[test]
+    fn encoded_rustflags_change_changes_hex() -> Result<()> {
+        let _guard = env_lock();
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        std::fs::write(root.join("Cargo.toml"), b"[package]\n")?;
+        let project = project_with(root.clone(), vec![root.join("Cargo.toml")]);
+
+        let prior = std::env::var_os("CARGO_ENCODED_RUSTFLAGS");
+        std::env::remove_var("CARGO_ENCODED_RUSTFLAGS");
+        let unset = compute(&project)?;
+        std::env::set_var("CARGO_ENCODED_RUSTFLAGS", "");
+        let empty = compute(&project)?;
+        std::env::set_var("CARGO_ENCODED_RUSTFLAGS", "-C\x1fdebuginfo=1");
+        let one = compute(&project)?;
+        std::env::set_var("CARGO_ENCODED_RUSTFLAGS", "-C\x1fdebuginfo=2");
+        let two = compute(&project)?;
+        match prior {
+            Some(v) => std::env::set_var("CARGO_ENCODED_RUSTFLAGS", v),
+            None => std::env::remove_var("CARGO_ENCODED_RUSTFLAGS"),
+        }
+
+        assert!(!unset
+            .components
+            .iter()
+            .any(|c| c.label == "CARGO_ENCODED_RUSTFLAGS"));
+        assert_ne!(unset.hex, empty.hex);
+        assert_ne!(empty.hex, one.hex);
+        assert_ne!(one.hex, two.hex);
+        Ok(())
+    }
+
     /// Components must enumerate every input that contributes to the hex
     /// digest, in the canonical order. A consumer comparing per-component
     /// hashes against a stored fingerprint relies on this set.
@@ -373,7 +420,15 @@ mod tests {
             vec![root.join("Cargo.toml"), root.join("crates/foo/Cargo.toml")],
         );
 
-        let fp = compute(&project)?;
+        // CARGO_ENCODED_RUSTFLAGS adds a component only when set; clear it so
+        // the expected list doesn't depend on the caller's environment.
+        let prior = std::env::var_os("CARGO_ENCODED_RUSTFLAGS");
+        std::env::remove_var("CARGO_ENCODED_RUSTFLAGS");
+        let fp = compute(&project);
+        if let Some(v) = prior {
+            std::env::set_var("CARGO_ENCODED_RUSTFLAGS", v);
+        }
+        let fp = fp?;
         let labels: Vec<&str> = fp.components.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(
             labels,

@@ -80,8 +80,8 @@ nextest run`: always at least as safe.
    functions it executed, and those are looked up in the map from step 2.
 5. Per `(test, file, function)`, the min/max line span is stored in
    `target/affected/coverage.db` (SQLite), keyed by a fingerprint of
-   `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, and
-   `CARGO_BUILD_TARGET`. The git HEAD sha is recorded alongside.
+   `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`,
+   `CARGO_ENCODED_RUSTFLAGS` (when set), and `CARGO_BUILD_TARGET`. The git HEAD sha is recorded alongside.
 
 `run`:
 
@@ -123,8 +123,8 @@ CI should still run the full suite.
   llvm-cov — a change confined to one selects no test. [Input
   rules](#input-rules) close this for inputs you can name.
 - **Build-time inputs not in the fingerprint.** The fingerprint covers
-  `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, and
-  `CARGO_BUILD_TARGET`. Changes to `build.rs`, `rust-toolchain.toml`, or
+  `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS` (when set), and `CARGO_BUILD_TARGET`. Changes to `build.rs`, `rust-toolchain.toml`, or
   `.cargo/config.toml` don't currently invalidate the cache.
 - **Proc-macro crate source.** A proc-macro's own source files compile into
   a host dylib, not the test binary, so editing a proc-macro crate won't
@@ -195,7 +195,7 @@ the current source's checksums against the stored ones on every test run.
 | Persistent state        | SQLite at `target/affected/coverage.db` (per-test line ranges + env fingerprint + collect_sha) | SQLite at `.testmondata` (per-test block checksums)               | None                                                 | Build graph + remote cache             |
 | When state updates      | Explicit `cargo affected collect`                                           | Silently after every test run                                     | n/a                                                  | On every build                         |
 | Whitespace/comment edits | Count as changes (text diff)                                                | Ignored (checksums stable across formatting)                      | Count (file mtime / diff)                            | Ignored (no source diff)               |
-| Env invalidation        | Fingerprint: `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_BUILD_TARGET` | Python version, env vars, installed package versions             | n/a                                                  | Toolchain + declared inputs            |
+| Env invalidation        | Fingerprint: `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET` | Python version, env vars, installed package versions             | n/a                                                  | Toolchain + declared inputs            |
 | Falls back to full run when | Fingerprint mismatch, every recorded `collect_sha` missing from the repo, no coverage yet | DB schema mismatch                                                | No git repo / no merge base                          | n/a                                    |
 
 The trade-off:
