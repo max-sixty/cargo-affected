@@ -227,10 +227,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard};
 
-    /// `compute` reads RUSTFLAGS / CARGO_BUILD_TARGET from the process env, and
-    /// one of these tests mutates RUSTFLAGS. cargo runs tests in parallel
-    /// threads sharing the same env, so every test that calls `compute` must
-    /// serialize on this lock.
+    /// `compute` reads RUSTFLAGS / CARGO_ENCODED_RUSTFLAGS / CARGO_BUILD_TARGET
+    /// from the process env, and some of these tests mutate the first two.
+    /// cargo runs tests in parallel threads sharing the same env, so every test
+    /// that calls `compute` must serialize on this lock.
     fn env_lock() -> MutexGuard<'static, ()> {
         static LOCK: Mutex<()> = Mutex::new(());
         LOCK.lock().unwrap_or_else(|p| p.into_inner())
@@ -420,7 +420,15 @@ mod tests {
             vec![root.join("Cargo.toml"), root.join("crates/foo/Cargo.toml")],
         );
 
-        let fp = compute(&project)?;
+        // CARGO_ENCODED_RUSTFLAGS adds a component only when set; clear it so
+        // the expected list doesn't depend on the caller's environment.
+        let prior = std::env::var_os("CARGO_ENCODED_RUSTFLAGS");
+        std::env::remove_var("CARGO_ENCODED_RUSTFLAGS");
+        let fp = compute(&project);
+        if let Some(v) = prior {
+            std::env::set_var("CARGO_ENCODED_RUSTFLAGS", v);
+        }
+        let fp = fp?;
         let labels: Vec<&str> = fp.components.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(
             labels,
