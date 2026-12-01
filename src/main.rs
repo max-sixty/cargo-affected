@@ -55,6 +55,13 @@ enum Action {
         /// and selection will silently mis-target. Use only for throwaway runs.
         #[arg(long)]
         allow_dirty: bool,
+        /// Predict affected tests from the previous database before this full
+        /// collect updates it. The prediction never filters the run.
+        #[arg(long, value_name = "PATH", conflicts_with = "diff")]
+        report_json: Option<PathBuf>,
+        /// Detail level for the pre-collection selection report.
+        #[arg(long, value_enum, default_value_t = selection::DiagnosticDetail::Summary)]
+        report_detail: selection::DiagnosticDetail,
         /// Extra args forwarded to `cargo nextest run`. Must be preceded by
         /// `--` (e.g. `cargo affected collect -- --features foo`); otherwise
         /// clap rejects unknown flags rather than risk swallowing one of
@@ -182,8 +189,19 @@ fn run_action(action: Action, verbose: bool) -> Result<i32> {
         Action::Collect {
             diff,
             allow_dirty,
+            report_json,
+            report_detail,
             nextest_args,
-        } => collect::collect(diff, verbose, allow_dirty, &nextest_args),
+        } => collect::collect(
+            collect::CollectOptions {
+                diff,
+                verbose,
+                allow_dirty,
+                report_json: report_json.as_deref(),
+                report_detail,
+            },
+            &nextest_args,
+        ),
         Action::Run {
             all,
             report_json,
@@ -274,6 +292,8 @@ mod tests {
         let Action::Collect {
             diff,
             allow_dirty,
+            report_json,
+            report_detail: _,
             nextest_args,
         } = cli.action
         else {
@@ -281,6 +301,7 @@ mod tests {
         };
         assert!(!diff);
         assert!(!allow_dirty);
+        assert!(report_json.is_none());
         assert_eq!(nextest_args, vec!["--features", "foo"]);
     }
 

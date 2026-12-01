@@ -279,3 +279,5 @@ mod tests {
     )
     .unwrap();
 }
+
+mod shadow_report;
