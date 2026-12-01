@@ -184,6 +184,8 @@ fn spawned_executable_coverage_selects_its_test() {
         "a grandchild's coverage should reach the test too: {grandchild:?}"
     );
     if cfg!(unix) {
+        // Only `deep` is asserted: `child` replaces itself before exiting, so
+        // its profile is never written and `src/logic.rs` gets no row here.
         let exec = rows(dir, "launches_exec");
         assert!(
             has_function_row(&exec, "src/bin/deep.rs"),

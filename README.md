@@ -136,7 +136,9 @@ CI should still run the full suite.
 - **Subprocesses that drop the profile.** A spawned executable reports
   coverage only if it is instrumented and keeps `LLVM_PROFILE_FILE` in its
   environment, and exits normally: a child run with `env_clear()`, or one
-  killed by a signal, contributes nothing.
+  killed by a signal, contributes nothing. A process that `exec`s keeps the
+  coverage of whatever it `exec`s into but loses its own up to that point,
+  since the profile is written at exit and `exec` never exits.
 - **External state.** Tests that read env vars, filesystem state, or the
   network can change outcome without any source file changing.
 
