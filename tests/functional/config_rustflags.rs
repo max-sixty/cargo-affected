@@ -12,6 +12,10 @@
 //! the instrumented build only if collect kept the config flags, and it has
 //! coverage rows only if instrumentation reached the same build. The two
 //! scenarios cover both config tables cargo reads rustflags from.
+//!
+//! Cargo also merges files named by a config `include`, which the resolver
+//! doesn't follow. Flags that arrive that way make collect fail before it
+//! builds anything, since instrumenting without them would recreate the bug.
 
 use crate::{cargo_affected, combined_output, init_git_with_initial_commit};
 
@@ -107,5 +111,34 @@ fn target_cfg_rustflags_from_config_reach_collect() {
     assert_config_flags_reach_collect(
         "sample_config_target_rustflags",
         "[target.'cfg(all())']\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    );
+}
+
+#[test]
+fn included_rustflags_fail_collect_before_instrumenting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_included_rustflags",
+        "include = [\"flags.toml\"]\n",
+    );
+    std::fs::write(
+        dir.join(".cargo/flags.toml"),
+        "[build]\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    )
+    .unwrap();
+    init_git_with_initial_commit(dir);
+
+    let collect = cargo_affected(dir, &["affected", "collect"]);
+    let out = combined_output(&collect);
+    assert!(!collect.status.success(), "collect should fail:\n{out}");
+    assert!(
+        out.contains("flags.toml") && out.contains("build.rustflags") && out.contains("include"),
+        "expected an error naming the included file and setting:\n{out}"
+    );
+    assert!(
+        !dir.join("target/affected/coverage.db").exists(),
+        "collect must stop before writing coverage"
     );
 }

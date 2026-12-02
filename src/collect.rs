@@ -1240,10 +1240,15 @@ pub(crate) struct RustFlags {
 /// which is also what `target.<cfg>` tables are matched against. Several
 /// targets with different flags can't share one environment variable, so that
 /// case errors rather than instrumenting some of them with the wrong flags.
+///
+/// cargo-config2 doesn't follow cargo's config `include`, so a setting that
+/// reaches cargo only through an included file is rejected up front by
+/// [`reject_included_build_settings`] rather than silently dropped.
 pub(crate) fn resolve_user_rustflags(
     project_root: &Path,
     nextest_args: &[String],
 ) -> Result<Vec<String>> {
+    reject_included_build_settings(project_root)?;
     let config = cargo_config2::Config::load_with_cwd(project_root)
         .context("failed to load cargo configuration")?;
     let cli_targets = cli_targets(nextest_args);
@@ -1267,6 +1272,89 @@ pub(crate) fn resolve_user_rustflags(
         }
     }
     Ok(resolved.unwrap_or_default())
+}
+
+/// Errors if a cargo config file `include`s — directly or transitively — a
+/// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`,
+/// `build.target`, or a `[target]` table.
+///
+/// Cargo (1.94+) merges `include = ["flags.toml"]` /
+/// `include = [{ path = "…", optional = true }]` into the including file, but
+/// cargo-config2 only loads the conventional config files. Without this check
+/// such flags would be missing from the resolved set, and the environment
+/// variable collect sets would then mask them from cargo too — the #184 bug
+/// again, one indirection further. Includes that set unrelated keys (aliases,
+/// `[env]`, …) are fine. A missing include is skipped: cargo reports it itself,
+/// or ignores it when it's optional.
+fn reject_included_build_settings(project_root: &Path) -> Result<()> {
+    for config_path in cargo_config2::Walk::new(project_root) {
+        let mut stack = vec![config_path.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(path) = stack.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let doc: toml_edit::DocumentMut = text
+                .parse()
+                .with_context(|| format!("failed to parse {}", path.display()))?;
+            if path != config_path {
+                if let Some(key) = build_setting_key(&doc) {
+                    bail!(
+                        "{} sets `{key}` and reaches cargo through `include` in {}; \
+                         collect can't resolve rustflags from included config files, so it \
+                         would build with different flags than cargo. Move the setting into {}",
+                        path.display(),
+                        config_path.display(),
+                        config_path.display(),
+                    );
+                }
+            }
+            let dir = path.parent().unwrap_or(Path::new("."));
+            stack.extend(config_includes(&doc).into_iter().map(|p| dir.join(p)));
+        }
+    }
+    Ok(())
+}
+
+/// The first key in `doc` that feeds rustflags resolution, if any.
+fn build_setting_key(doc: &toml_edit::DocumentMut) -> Option<&'static str> {
+    let build = doc.get("build");
+    if build.and_then(|b| b.get("rustflags")).is_some() {
+        Some("build.rustflags")
+    } else if build.and_then(|b| b.get("target")).is_some() {
+        Some("build.target")
+    } else if doc.get("target").is_some() {
+        Some("target")
+    } else {
+        None
+    }
+}
+
+/// Paths named by a config file's top-level `include`: strings, or tables
+/// with a `path` key. Relative paths resolve against the including file's
+/// directory.
+fn config_includes(doc: &toml_edit::DocumentMut) -> Vec<String> {
+    let Some(include) = doc.get("include") else {
+        return Vec::new();
+    };
+    let entry_path = |v: &toml_edit::Value| match v {
+        toml_edit::Value::String(s) => Some(s.value().clone()),
+        toml_edit::Value::InlineTable(t) => t.get("path")?.as_str().map(str::to_string),
+        _ => None,
+    };
+    if let Some(array) = include.as_array() {
+        array.iter().filter_map(entry_path).collect()
+    } else if let Some(tables) = include.as_array_of_tables() {
+        tables
+            .iter()
+            .filter_map(|t| t.get("path")?.as_str().map(str::to_string))
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Values of `--target` in the passthrough, before any `--` (past it, arguments
@@ -2173,5 +2261,62 @@ mod tests {
         assert!(!affected.join("function-maps-789").exists());
         assert!(affected.join("build").exists(), "build dir preserved");
         assert!(affected.join("coverage.db").exists(), "DB preserved");
+    }
+
+    /// Both include forms cargo accepts — strings and `{ path, optional }`
+    /// tables — yield their paths; a config without `include` yields none.
+    #[test]
+    fn config_includes_reads_strings_and_tables() {
+        let doc: toml_edit::DocumentMut =
+            r#"include = ["a.toml", { path = "b.toml", optional = true }]"#
+                .parse()
+                .unwrap();
+        assert_eq!(config_includes(&doc), ["a.toml", "b.toml"]);
+        let doc: toml_edit::DocumentMut = "[alias]\nx = \"test\"\n".parse().unwrap();
+        assert!(config_includes(&doc).is_empty());
+    }
+
+    /// Only settings that feed rustflags resolution are flagged, so an
+    /// included file of aliases or `[env]` doesn't block collect.
+    #[test]
+    fn build_setting_key_flags_only_rustflags_inputs() {
+        let key = |src: &str| build_setting_key(&src.parse().unwrap());
+        assert_eq!(key("[build]\nrustflags = []\n"), Some("build.rustflags"));
+        assert_eq!(key("[build]\ntarget = \"x\"\n"), Some("build.target"));
+        assert_eq!(
+            key("[target.'cfg(all())']\nrustflags = []\n"),
+            Some("target")
+        );
+        assert_eq!(key("[build]\njobs = 2\n[env]\nA = \"b\"\n"), None);
+    }
+
+    /// End to end over a real config walk: the included flags file is
+    /// rejected, an included alias file isn't.
+    #[test]
+    fn reject_included_build_settings_names_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cargo_dir = tmp.path().join(".cargo");
+        std::fs::create_dir_all(&cargo_dir).unwrap();
+        std::fs::write(
+            cargo_dir.join("config.toml"),
+            "include = [\"aliases.toml\", { path = \"missing.toml\", optional = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(cargo_dir.join("aliases.toml"), "[alias]\nx = \"test\"\n").unwrap();
+        reject_included_build_settings(tmp.path()).unwrap();
+
+        std::fs::write(
+            cargo_dir.join("aliases.toml"),
+            "include = [\"flags.toml\"]\n",
+        )
+        .unwrap();
+        std::fs::write(cargo_dir.join("flags.toml"), "[build]\nrustflags = []\n").unwrap();
+        let err = reject_included_build_settings(tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("flags.toml") && err.contains("build.rustflags"),
+            "{err}"
+        );
     }
 }
