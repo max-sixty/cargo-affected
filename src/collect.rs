@@ -1276,7 +1276,7 @@ pub(crate) fn resolve_user_rustflags(
 
 /// Errors if a cargo config file `include`s — directly or transitively — a
 /// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`,
-/// `build.target`, or a `[target]` table.
+/// `build.target`, or `target.<triple>` / `target.<cfg>.rustflags`.
 ///
 /// Cargo (1.94+) merges `include = ["flags.toml"]` /
 /// `include = [{ path = "…", optional = true }]` into the including file, but
@@ -1326,8 +1326,12 @@ fn build_setting_key(doc: &toml_edit::DocumentMut) -> Option<&'static str> {
         Some("build.rustflags")
     } else if build.and_then(|b| b.get("target")).is_some() {
         Some("build.target")
-    } else if doc.get("target").is_some() {
-        Some("target")
+    } else if doc
+        .get("target")
+        .and_then(|t| t.as_table_like())
+        .is_some_and(|t| t.iter().any(|(_, v)| v.get("rustflags").is_some()))
+    {
+        Some("target.<triple>.rustflags")
     } else {
         None
     }
@@ -2285,7 +2289,12 @@ mod tests {
         assert_eq!(key("[build]\ntarget = \"x\"\n"), Some("build.target"));
         assert_eq!(
             key("[target.'cfg(all())']\nrustflags = []\n"),
-            Some("target")
+            Some("target.<triple>.rustflags")
+        );
+        // A linker or runner doesn't feed rustflags, so it's no reason to stop.
+        assert_eq!(
+            key("[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\n"),
+            None
         );
         assert_eq!(key("[build]\njobs = 2\n[env]\nA = \"b\"\n"), None);
     }
