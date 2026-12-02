@@ -1243,12 +1243,19 @@ pub(crate) struct RustFlags {
 ///
 /// cargo-config2 doesn't follow cargo's config `include`, so a setting that
 /// reaches cargo only through an included file is rejected up front by
-/// [`reject_included_build_settings`] rather than silently dropped.
+/// [`reject_included_build_settings`] rather than silently dropped — unless
+/// `CARGO_ENCODED_RUSTFLAGS` or `RUSTFLAGS` is set. Cargo then ignores every
+/// config-file rustflags source, included or not, and cargo-config2 resolves
+/// the environment variable the same way, so there is nothing to drop.
 pub(crate) fn resolve_user_rustflags(
     project_root: &Path,
     nextest_args: &[String],
 ) -> Result<Vec<String>> {
-    reject_included_build_settings(project_root)?;
+    let env_overrides_config = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()
+        || std::env::var_os("RUSTFLAGS").is_some();
+    if !env_overrides_config {
+        reject_included_build_settings(project_root)?;
+    }
     let config = cargo_config2::Config::load_with_cwd(project_root)
         .context("failed to load cargo configuration")?;
     let cli_targets = cli_targets(nextest_args);

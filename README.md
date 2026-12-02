@@ -79,7 +79,8 @@ nextest run`: always at least as safe.
    `.cargo/config.toml`) and a per-test `LLVM_PROFILE_FILE`. Rustflags or a
    build target set in a file pulled in by a config `include` aren't
    resolved, so `collect` stops with an error naming the file rather than
-   building without them.
+   building without them — unless `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`
+   is set, in which case cargo ignores config-file rustflags anyway.
 4. For each test, `llvm-profdata` merges its profraw into the list of
    functions it executed, and those are looked up in the map from step 2.
 5. Per `(test, file, function)`, the min/max line span is stored in
