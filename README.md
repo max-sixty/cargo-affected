@@ -76,11 +76,14 @@ nextest run`: always at least as safe.
    it's the expensive part.
 3. `cargo nextest run` runs the tests with `-C instrument-coverage` appended
    to the rustflags cargo would otherwise use (from the environment or
-   `.cargo/config.toml`) and a per-test `LLVM_PROFILE_FILE`. Rustflags or a
-   build target set in a file pulled in by a config `include` aren't
-   resolved, so `collect` stops with an error naming the file rather than
-   building without them — unless `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS`
-   is set, in which case cargo ignores config-file rustflags anyway.
+   `.cargo/config.toml`, with `CARGO_BUILD_RUSTFLAGS` appended to
+   `build.rustflags` as cargo does) and a per-test `LLVM_PROFILE_FILE`.
+   Rustflags set in a file pulled in by a config `include` aren't resolved,
+   so `collect` stops with an error naming the file rather than building
+   without them — unless `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set, in
+   which case cargo ignores config-file rustflags anyway. An included
+   `build.target` gets the same error unless `--target` or
+   `CARGO_BUILD_TARGET` already picks the target.
 4. For each test, `llvm-profdata` merges its profraw into the list of
    functions it executed, and those are looked up in the map from step 2.
 5. Per `(test, file, function)`, the min/max line span is stored in

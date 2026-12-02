@@ -18,6 +18,11 @@
 //! builds anything, since instrumenting without them would recreate the bug —
 //! unless `RUSTFLAGS` is set, which overrides every config-file source, so
 //! the include is irrelevant and collect proceeds with the environment flags.
+//! An included `build.target` is likewise harmless once `CARGO_BUILD_TARGET`
+//! picks the target.
+//!
+//! `CARGO_BUILD_RUSTFLAGS` is the one environment source cargo merges with
+//! the config file instead of replacing it, so collect must keep both sets.
 
 use crate::{
     cargo_affected, cargo_affected_with_env, combined_output, init_git_with_initial_commit,
@@ -57,6 +62,14 @@ compile_error!("rustflags from an included config file reached the build");
 mod tests {
     #[test]
     fn answer_is_42() {
+        assert_eq!(super::answer(), 42);
+    }
+}
+
+#[cfg(all(test, affected_env))]
+mod env_tests {
+    #[test]
+    fn answer_from_env_cfg() {
         assert_eq!(super::answer(), 42);
     }
 }
@@ -197,5 +210,89 @@ fn env_rustflags_override_included_config_rustflags() {
     assert!(
         !out.contains("(new)"),
         "answer_is_42 should not be reported as new after collect:\n{out}"
+    );
+}
+
+fn coverage_rows(dir: &std::path::Path, test: &str) -> i64 {
+    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM test_regions \
+         WHERE test_name LIKE ?1 AND line_end != ?2",
+        rusqlite::params![format!("%{test}%"), SENTINEL_END],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn build_rustflags_env_merges_with_config_rustflags() {
+    // Cargo appends `CARGO_BUILD_RUSTFLAGS` to `build.rustflags` from the
+    // config file, so both cfg-gated tests exist in a plain cargo build.
+    // Collect has to instrument the same merged set, or one of them is never
+    // collected and `status` keeps listing it as new.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_build_env_merge",
+        "[build]\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    );
+    init_git_with_initial_commit(dir);
+    let env = [("CARGO_BUILD_RUSTFLAGS", "--cfg affected_env")];
+
+    let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
+    let out = combined_output(&collect);
+    assert!(collect.status.success(), "collect failed:\n{out}");
+    for test in ["answer_is_42", "answer_from_env_cfg"] {
+        assert!(
+            coverage_rows(dir, test) > 0,
+            "expected per-test coverage rows for {test}:\n{out}"
+        );
+    }
+
+    let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
+    let out = combined_output(&status);
+    assert!(status.status.success(), "status failed:\n{out}");
+    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
+    assert!(
+        !out.contains("(new)"),
+        "no test should be reported as new after collect:\n{out}"
+    );
+}
+
+#[test]
+fn included_build_target_is_fine_when_env_sets_the_target() {
+    // `CARGO_BUILD_TARGET` outranks every config file's `build.target`, so an
+    // included one can't change which target collect builds for.
+    let host = std::process::Command::new("rustc")
+        .arg("-vV")
+        .output()
+        .unwrap();
+    let host = String::from_utf8(host.stdout)
+        .unwrap()
+        .lines()
+        .find_map(|l| l.strip_prefix("host: ").map(str::to_string))
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_included_target",
+        "include = [\"target.toml\"]\n[build]\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    );
+    std::fs::write(
+        dir.join(".cargo/target.toml"),
+        format!("[build]\ntarget = \"{host}\"\n"),
+    )
+    .unwrap();
+    init_git_with_initial_commit(dir);
+    let env = [("CARGO_BUILD_TARGET", host.as_str())];
+
+    let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
+    let out = combined_output(&collect);
+    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert!(
+        coverage_rows(dir, "answer_is_42") > 0,
+        "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 }

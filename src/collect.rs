@@ -1241,6 +1241,11 @@ pub(crate) struct RustFlags {
 /// targets with different flags can't share one environment variable, so that
 /// case errors rather than instrumenting some of them with the wrong flags.
 ///
+/// Cargo merges `CARGO_BUILD_RUSTFLAGS` with the config files'
+/// `build.rustflags` (file values first, as for every array config value),
+/// where cargo-config2 replaces the file value; [`load_cargo_config`] restores
+/// cargo's merge.
+///
 /// cargo-config2 doesn't follow cargo's config `include`, so a setting that
 /// reaches cargo only through an included file is rejected up front by
 /// [`reject_included_build_settings`] rather than silently dropped — unless
@@ -1253,12 +1258,13 @@ pub(crate) fn resolve_user_rustflags(
 ) -> Result<Vec<String>> {
     let env_overrides_config = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()
         || std::env::var_os("RUSTFLAGS").is_some();
-    if !env_overrides_config {
-        reject_included_build_settings(project_root)?;
-    }
-    let config = cargo_config2::Config::load_with_cwd(project_root)
-        .context("failed to load cargo configuration")?;
     let cli_targets = cli_targets(nextest_args);
+    if !env_overrides_config {
+        let target_fixed =
+            !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
+        reject_included_build_settings(project_root, target_fixed)?;
+    }
+    let config = load_cargo_config(project_root, env_overrides_config)?;
     let targets = config
         .build_target_for_config(cli_targets.iter().map(String::as_str))
         .context("failed to resolve the build target")?;
@@ -1281,6 +1287,64 @@ pub(crate) fn resolve_user_rustflags(
     Ok(resolved.unwrap_or_default())
 }
 
+/// The cargo configuration at `project_root`, with `build.rustflags` merged
+/// the way cargo merges it.
+///
+/// cargo-config2 0.1.45 lets `CARGO_BUILD_RUSTFLAGS` replace the config
+/// files' `build.rustflags`; cargo appends the variable's flags to the file
+/// value instead. So when the variable is set, load once without it to read
+/// the file value, then load again with the variable holding both sets — the
+/// tier choice (`target.*` over `build.*`) stays with cargo-config2. When
+/// `env_overrides_config` (`RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set),
+/// neither `build.rustflags` source is read, so there's nothing to merge.
+fn load_cargo_config(
+    project_root: &Path,
+    env_overrides_config: bool,
+) -> Result<cargo_config2::Config> {
+    let load = |options| {
+        cargo_config2::Config::load_with_options(project_root, options)
+            .context("failed to load cargo configuration")
+    };
+    let env_flags = match std::env::var_os("CARGO_BUILD_RUSTFLAGS") {
+        Some(flags) if !env_overrides_config => flags,
+        _ => return load(cargo_config2::ResolveOptions::default()),
+    };
+    let env_without =
+        || std::env::vars_os().filter(|(k, _)| k.as_os_str() != "CARGO_BUILD_RUSTFLAGS");
+    let from_files = load(cargo_config2::ResolveOptions::default().env(env_without()))?;
+    let Some(file_flags) = from_files.build.rustflags else {
+        return load(cargo_config2::ResolveOptions::default());
+    };
+    let env_flags = env_flags
+        .into_string()
+        .map_err(|_| anyhow::anyhow!("CARGO_BUILD_RUSTFLAGS is not valid UTF-8"))?;
+    let merged = merge_build_rustflags(&file_flags.flags, &env_flags)?;
+    load(
+        cargo_config2::ResolveOptions::default()
+            .env(env_without().chain([("CARGO_BUILD_RUSTFLAGS".into(), merged.into())])),
+    )
+}
+
+/// `file` (the config files' `build.rustflags`) followed by the
+/// space-separated `env` (`CARGO_BUILD_RUSTFLAGS`), re-joined into the
+/// space-separated form the variable takes. A file flag containing
+/// whitespace can't survive that round trip, so it errors.
+fn merge_build_rustflags(file: &[String], env: &str) -> Result<String> {
+    if let Some(flag) = file.iter().find(|f| f.contains(char::is_whitespace)) {
+        bail!(
+            "`build.rustflags` in a cargo config file contains {flag:?}, which has a space, and \
+             CARGO_BUILD_RUSTFLAGS is also set; collect can't merge the two the way cargo does. \
+             Set the flags in one place"
+        );
+    }
+    Ok(file
+        .iter()
+        .map(String::as_str)
+        .chain(env.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 /// Errors if a cargo config file `include`s — directly or transitively — a
 /// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`,
 /// `build.target`, or `target.<triple>` / `target.<cfg>.rustflags`.
@@ -1291,9 +1355,11 @@ pub(crate) fn resolve_user_rustflags(
 /// such flags would be missing from the resolved set, and the environment
 /// variable collect sets would then mask them from cargo too — the #184 bug
 /// again, one indirection further. Includes that set unrelated keys (aliases,
-/// `[env]`, …) are fine. A missing include is skipped: cargo reports it itself,
-/// or ignores it when it's optional.
-fn reject_included_build_settings(project_root: &Path) -> Result<()> {
+/// `[env]`, …) are fine, and so is an included `build.target` when
+/// `target_fixed` — `--target` in the passthrough or `CARGO_BUILD_TARGET`
+/// already decides the target, so the file can't change it. A missing include
+/// is skipped: cargo reports it itself, or ignores it when it's optional.
+fn reject_included_build_settings(project_root: &Path, target_fixed: bool) -> Result<()> {
     for config_path in cargo_config2::Walk::new(project_root) {
         let mut stack = vec![config_path.clone()];
         let mut seen = BTreeSet::new();
@@ -1308,7 +1374,7 @@ fn reject_included_build_settings(project_root: &Path) -> Result<()> {
                 .parse()
                 .with_context(|| format!("failed to parse {}", path.display()))?;
             if path != config_path {
-                if let Some(key) = build_setting_key(&doc) {
+                if let Some(key) = build_setting_key(&doc, target_fixed) {
                     bail!(
                         "{} sets `{key}` and reaches cargo through `include` in {}; \
                          collect can't resolve rustflags from included config files, so it \
@@ -1327,11 +1393,12 @@ fn reject_included_build_settings(project_root: &Path) -> Result<()> {
 }
 
 /// The first key in `doc` that feeds rustflags resolution, if any.
-fn build_setting_key(doc: &toml_edit::DocumentMut) -> Option<&'static str> {
+/// `build.target` counts only when nothing outranking it has fixed the target.
+fn build_setting_key(doc: &toml_edit::DocumentMut, target_fixed: bool) -> Option<&'static str> {
     let build = doc.get("build");
     if build.and_then(|b| b.get("rustflags")).is_some() {
         Some("build.rustflags")
-    } else if build.and_then(|b| b.get("target")).is_some() {
+    } else if !target_fixed && build.and_then(|b| b.get("target")).is_some() {
         Some("build.target")
     } else if doc
         .get("target")
@@ -2291,9 +2358,17 @@ mod tests {
     /// included file of aliases or `[env]` doesn't block collect.
     #[test]
     fn build_setting_key_flags_only_rustflags_inputs() {
-        let key = |src: &str| build_setting_key(&src.parse().unwrap());
+        let key = |src: &str| build_setting_key(&src.parse().unwrap(), false);
         assert_eq!(key("[build]\nrustflags = []\n"), Some("build.rustflags"));
         assert_eq!(key("[build]\ntarget = \"x\"\n"), Some("build.target"));
+        // Once `--target` or `CARGO_BUILD_TARGET` fixes the target, an included
+        // `build.target` can't change it; included rustflags still matter.
+        let fixed = |src: &str| build_setting_key(&src.parse().unwrap(), true);
+        assert_eq!(fixed("[build]\ntarget = \"x\"\n"), None);
+        assert_eq!(
+            fixed("[build]\ntarget = \"x\"\nrustflags = []\n"),
+            Some("build.rustflags")
+        );
         assert_eq!(
             key("[target.'cfg(all())']\nrustflags = []\n"),
             Some("target.<triple>.rustflags")
@@ -2319,7 +2394,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("aliases.toml"), "[alias]\nx = \"test\"\n").unwrap();
-        reject_included_build_settings(tmp.path()).unwrap();
+        reject_included_build_settings(tmp.path(), false).unwrap();
 
         std::fs::write(
             cargo_dir.join("aliases.toml"),
@@ -2327,12 +2402,24 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("flags.toml"), "[build]\nrustflags = []\n").unwrap();
-        let err = reject_included_build_settings(tmp.path())
+        let err = reject_included_build_settings(tmp.path(), false)
             .unwrap_err()
             .to_string();
         assert!(
             err.contains("flags.toml") && err.contains("build.rustflags"),
             "{err}"
         );
+    }
+
+    /// Cargo appends `CARGO_BUILD_RUSTFLAGS` to the files' `build.rustflags`.
+    #[test]
+    fn merge_build_rustflags_appends_env_to_file() {
+        let file = ["--cfg".to_string(), "file_probe".to_string()];
+        assert_eq!(
+            merge_build_rustflags(&file, " --cfg  env_probe ").unwrap(),
+            "--cfg file_probe --cfg env_probe"
+        );
+        let spaced = ["--cfg".to_string(), "probe=\"a b\"".to_string()];
+        assert!(merge_build_rustflags(&spaced, "--cfg env_probe").is_err());
     }
 }
