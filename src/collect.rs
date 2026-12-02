@@ -1268,7 +1268,20 @@ pub(crate) fn resolve_user_rustflags(
         let target_fixed =
             !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
         let triples: Vec<String> = targets.iter().map(|t| t.triple().to_string()).collect();
-        reject_included_build_settings(project_root, target_fixed, &triples)?;
+        let probe = load_build_tier_probe(project_root)?;
+        let mut build_tier_used = false;
+        for target in &targets {
+            build_tier_used |= uses_build_tier(&probe, target)
+                .with_context(|| format!("failed to resolve rustflags for {}", target.triple()))?;
+        }
+        reject_included_build_settings(
+            project_root,
+            &IncludeGuard {
+                target_fixed,
+                triples: &triples,
+                build_tier_used,
+            },
+        )?;
     }
     let build_merge = BuildRustflagsMerge::load(project_root, env_overrides_config)?;
     let mut resolved: Option<Vec<String>> = None;
@@ -1334,11 +1347,8 @@ impl BuildRustflagsMerge {
             .rustflags
             .map(|f| f.flags)
             .unwrap_or_default();
-        let probe = load(cargo_config2::ResolveOptions::default().env(
-            env_without().chain([("CARGO_BUILD_RUSTFLAGS".into(), BUILD_TIER_PROBE.into())]),
-        ))?;
         Ok(Some(Self {
-            probe,
+            probe: load_build_tier_probe(project_root)?,
             file,
             env: env.split_whitespace().map(str::to_string).collect(),
         }))
@@ -1354,6 +1364,35 @@ impl BuildRustflagsMerge {
     }
 }
 
+/// The cargo config with [`BUILD_TIER_PROBE`] in place of
+/// `CARGO_BUILD_RUSTFLAGS`, so a target whose resolved flags are exactly the
+/// probe is one cargo builds with the build tier (see [`uses_build_tier`]).
+fn load_build_tier_probe(project_root: &Path) -> Result<cargo_config2::Config> {
+    let env = std::env::vars_os()
+        .filter(|(k, _)| k.as_os_str() != "CARGO_BUILD_RUSTFLAGS")
+        .chain([("CARGO_BUILD_RUSTFLAGS".into(), BUILD_TIER_PROBE.into())]);
+    cargo_config2::Config::load_with_options(
+        project_root,
+        cargo_config2::ResolveOptions::default().env(env),
+    )
+    .context("failed to load cargo configuration")
+}
+
+/// Whether cargo builds `target` with the build tier (`build.rustflags` /
+/// `CARGO_BUILD_RUSTFLAGS`) rather than a `target.<triple>` / `target.<cfg>`
+/// tier, judged from the config [`load_build_tier_probe`] returns. Only
+/// meaningful when neither `RUSTFLAGS` nor `CARGO_ENCODED_RUSTFLAGS` is set.
+fn uses_build_tier(
+    probe: &cargo_config2::Config,
+    target: &cargo_config2::TargetTripleRef<'_>,
+) -> Result<bool> {
+    let flags = probe
+        .rustflags(target)?
+        .map(|f| f.flags)
+        .unwrap_or_default();
+    Ok(flags == [BUILD_TIER_PROBE])
+}
+
 /// `resolved` — one target's flags with [`BUILD_TIER_PROBE`] standing in for
 /// `CARGO_BUILD_RUSTFLAGS` — as cargo would build with: the build tier's
 /// `file` and `env` flags when `resolved` is just the probe, else `resolved`
@@ -1366,10 +1405,25 @@ fn merge_build_tier(resolved: Vec<String>, file: &[String], env: &[String]) -> V
     }
 }
 
+/// What decides whether an included config setting can reach the build; see
+/// [`reject_included_build_settings`].
+struct IncludeGuard<'a> {
+    /// `--target` in the passthrough or `CARGO_BUILD_TARGET` decides the
+    /// target, so an included `build.target` can't change it.
+    target_fixed: bool,
+    /// The resolved build targets.
+    triples: &'a [String],
+    /// Some build target uses the build tier — no `target.*` rustflags from
+    /// the conventional config files match it — so an included
+    /// `build.rustflags` would reach rustc.
+    build_tier_used: bool,
+}
+
 /// Errors if a cargo config file `include`s — directly or transitively — a
-/// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`,
-/// `build.target`, or `target.<cfg>.rustflags` / `target.<triple>.rustflags`
-/// for one of the resolved build `triples`.
+/// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`
+/// when some target uses the build tier, `build.target`, or
+/// `target.<cfg>.rustflags` / `target.<triple>.rustflags` for one of the
+/// resolved build `triples`.
 ///
 /// Cargo (1.94+) merges `include = ["flags.toml"]` /
 /// `include = [{ path = "…", optional = true }]` into the including file, but
@@ -1381,17 +1435,17 @@ fn merge_build_tier(resolved: Vec<String>, file: &[String], env: &[String]) -> V
 /// `target_fixed` — `--target` in the passthrough or `CARGO_BUILD_TARGET`
 /// already decides the target, so the file can't change it. So is a
 /// `target.<triple>` table for a triple this build doesn't target: cargo never
-/// reads it. `target.<cfg>` tables are always rejected, since telling whether
+/// reads it. Nor is an included `build.rustflags` when a `target.*` tier from
+/// the conventional files wins for every build target: cargo reads only the
+/// first rustflags source present, so it never reads the build tier. An
+/// included `target.*` table that would win instead is rejected on its own.
+/// `target.<cfg>` tables are always rejected, since telling whether
 /// one matches would mean evaluating the cfg. If the target itself comes from
 /// an included `build.target`, that file is rejected on its own, so the
 /// `triples` resolved without it never let a mismatch through. A missing
 /// include is skipped: cargo reports it itself, or ignores it when it's
 /// optional.
-fn reject_included_build_settings(
-    project_root: &Path,
-    target_fixed: bool,
-    triples: &[String],
-) -> Result<()> {
+fn reject_included_build_settings(project_root: &Path, guard: &IncludeGuard<'_>) -> Result<()> {
     for config_path in cargo_config2::Walk::new(project_root) {
         let mut stack = vec![config_path.clone()];
         let mut seen = BTreeSet::new();
@@ -1406,7 +1460,7 @@ fn reject_included_build_settings(
                 .parse()
                 .with_context(|| format!("failed to parse {}", path.display()))?;
             if path != config_path {
-                if let Some(key) = build_setting_key(&doc, target_fixed, triples) {
+                if let Some(key) = build_setting_key(&doc, guard) {
                     bail!(
                         "{} sets `{key}` and reaches cargo through `include` in {}; \
                          collect can't resolve rustflags from included config files, so it \
@@ -1425,18 +1479,17 @@ fn reject_included_build_settings(
 }
 
 /// The first key in `doc` that feeds rustflags resolution, if any.
-/// `build.target` counts only when nothing outranking it has fixed the target;
-/// a `target.<triple>` table only when `triples` — the build targets — holds
-/// its triple.
+/// `build.rustflags` counts only when some target uses the build tier;
+/// `build.target` only when nothing outranking it has fixed the target;
+/// a `target.<triple>` table only when the build targets hold its triple.
 fn build_setting_key(
     doc: &toml_edit::DocumentMut,
-    target_fixed: bool,
-    triples: &[String],
+    guard: &IncludeGuard<'_>,
 ) -> Option<&'static str> {
     let build = doc.get("build");
-    if build.and_then(|b| b.get("rustflags")).is_some() {
+    if guard.build_tier_used && build.and_then(|b| b.get("rustflags")).is_some() {
         Some("build.rustflags")
-    } else if !target_fixed && build.and_then(|b| b.get("target")).is_some() {
+    } else if !guard.target_fixed && build.and_then(|b| b.get("target")).is_some() {
         Some("build.target")
     } else if doc
         .get("target")
@@ -1444,7 +1497,7 @@ fn build_setting_key(
         .is_some_and(|t| {
             t.iter().any(|(key, v)| {
                 v.get("rustflags").is_some()
-                    && (key.starts_with("cfg(") || triples.iter().any(|t| t == key))
+                    && (key.starts_with("cfg(") || guard.triples.iter().any(|t| t == key))
             })
         })
     {
@@ -2402,12 +2455,17 @@ mod tests {
     #[test]
     fn build_setting_key_flags_only_rustflags_inputs() {
         let host = ["x86_64-unknown-linux-gnu".to_string()];
-        let key = |src: &str| build_setting_key(&src.parse().unwrap(), false, &host);
+        let guard = |target_fixed, build_tier_used| IncludeGuard {
+            target_fixed,
+            triples: &host,
+            build_tier_used,
+        };
+        let key = |src: &str| build_setting_key(&src.parse().unwrap(), &guard(false, true));
         assert_eq!(key("[build]\nrustflags = []\n"), Some("build.rustflags"));
         assert_eq!(key("[build]\ntarget = \"x\"\n"), Some("build.target"));
         // Once `--target` or `CARGO_BUILD_TARGET` fixes the target, an included
         // `build.target` can't change it; included rustflags still matter.
-        let fixed = |src: &str| build_setting_key(&src.parse().unwrap(), true, &host);
+        let fixed = |src: &str| build_setting_key(&src.parse().unwrap(), &guard(true, true));
         assert_eq!(fixed("[build]\ntarget = \"x\"\n"), None);
         assert_eq!(
             fixed("[build]\ntarget = \"x\"\nrustflags = []\n"),
@@ -2432,12 +2490,26 @@ mod tests {
             None
         );
         assert_eq!(key("[build]\njobs = 2\n[env]\nA = \"b\"\n"), None);
+        // When a `target.*` tier wins for every build target, cargo never
+        // reads `build.rustflags`; an included target tier still matters.
+        let target_tier =
+            |src: &str| build_setting_key(&src.parse().unwrap(), &guard(false, false));
+        assert_eq!(target_tier("[build]\nrustflags = []\n"), None);
+        assert_eq!(
+            target_tier("[build]\nrustflags = []\n[target.'cfg(all())']\nrustflags = []\n"),
+            Some("target.<triple>.rustflags")
+        );
     }
 
     /// End to end over a real config walk: the included flags file is
     /// rejected, an included alias file isn't.
     #[test]
     fn reject_included_build_settings_names_the_file() {
+        let guard = IncludeGuard {
+            target_fixed: false,
+            triples: &[],
+            build_tier_used: true,
+        };
         let tmp = tempfile::tempdir().unwrap();
         let cargo_dir = tmp.path().join(".cargo");
         std::fs::create_dir_all(&cargo_dir).unwrap();
@@ -2447,7 +2519,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("aliases.toml"), "[alias]\nx = \"test\"\n").unwrap();
-        reject_included_build_settings(tmp.path(), false, &[]).unwrap();
+        reject_included_build_settings(tmp.path(), &guard).unwrap();
 
         std::fs::write(
             cargo_dir.join("aliases.toml"),
@@ -2455,7 +2527,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("flags.toml"), "[build]\nrustflags = []\n").unwrap();
-        let err = reject_included_build_settings(tmp.path(), false, &[])
+        let err = reject_included_build_settings(tmp.path(), &guard)
             .unwrap_err()
             .to_string();
         assert!(

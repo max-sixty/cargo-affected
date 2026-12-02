@@ -19,7 +19,8 @@
 //! unless `RUSTFLAGS` is set, which overrides every config-file source, so
 //! the include is irrelevant and collect proceeds with the environment flags.
 //! An included `build.target` is likewise harmless once `CARGO_BUILD_TARGET`
-//! picks the target.
+//! picks the target, and an included `build.rustflags` once a `target.*` tier
+//! in the conventional files wins, since cargo then never reads the build tier.
 //!
 //! `CARGO_BUILD_RUSTFLAGS` is the one environment source cargo merges with
 //! the config file instead of replacing it, so collect must keep both sets.
@@ -364,5 +365,44 @@ fn included_rustflags_for_an_unused_target_dont_block_native_collect() {
     assert!(
         coverage_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
+    );
+}
+
+#[test]
+fn included_build_rustflags_dont_block_collect_when_a_target_tier_wins() {
+    // The config's own `target.'cfg(all())'` rustflags outrank the whole build
+    // tier, so cargo never reads the included `build.rustflags` (they would
+    // trip the sample's `compile_error!`) and builds with `affected_probe`
+    // alone. Collect must not reject an include cargo doesn't read.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_included_build_under_target",
+        "include = [\"flags.toml\"]\n\
+         [target.'cfg(all())']\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    );
+    std::fs::write(
+        dir.join(".cargo/flags.toml"),
+        "[build]\nrustflags = [\"--cfg\", \"affected_included\"]\n",
+    )
+    .unwrap();
+    init_git_with_initial_commit(dir);
+
+    let collect = cargo_affected(dir, &["affected", "collect"]);
+    let out = combined_output(&collect);
+    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert!(
+        coverage_rows(dir, "answer_is_42") > 0,
+        "expected per-test coverage rows for answer_is_42:\n{out}"
+    );
+
+    let status = cargo_affected(dir, &["affected", "status"]);
+    let out = combined_output(&status);
+    assert!(status.status.success(), "status failed:\n{out}");
+    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
+    assert!(
+        !out.contains("(new)"),
+        "answer_is_42 should not be reported as new after collect:\n{out}"
     );
 }
