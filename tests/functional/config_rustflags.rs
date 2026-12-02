@@ -336,3 +336,33 @@ fn target_tier_rustflags_win_over_merged_build_rustflags() {
         "no test should be reported as new after collect:\n{out}"
     );
 }
+
+#[test]
+fn included_rustflags_for_an_unused_target_dont_block_native_collect() {
+    // The included file only configures `wasm32-unknown-unknown`, which this
+    // native build never targets, so cargo ignores those flags (they would trip
+    // the sample's `compile_error!`) and builds with the file's own
+    // `affected_probe`. Collect must not reject an include that can't reach
+    // the build.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_included_foreign_target",
+        "include = [\"foreign.toml\"]\n[build]\nrustflags = [\"--cfg\", \"affected_probe\"]\n",
+    );
+    std::fs::write(
+        dir.join(".cargo/foreign.toml"),
+        "[target.wasm32-unknown-unknown]\nrustflags = [\"--cfg\", \"affected_included\"]\n",
+    )
+    .unwrap();
+    init_git_with_initial_commit(dir);
+
+    let collect = cargo_affected(dir, &["affected", "collect"]);
+    let out = combined_output(&collect);
+    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert!(
+        coverage_rows(dir, "answer_is_42") > 0,
+        "expected per-test coverage rows for answer_is_42:\n{out}"
+    );
+}

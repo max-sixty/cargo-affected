@@ -81,7 +81,8 @@ nextest run`: always at least as safe.
    Rustflags set in a file pulled in by a config `include` aren't resolved,
    so `collect` stops with an error naming the file rather than building
    without them — unless `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set, in
-   which case cargo ignores config-file rustflags anyway. An included
+   which case cargo ignores config-file rustflags anyway, or they sit in a
+   `[target.<triple>]` table for a target the build doesn't use. An included
    `build.target` gets the same error unless `--target` or
    `CARGO_BUILD_TARGET` already picks the target.
 4. For each test, `llvm-profdata` merges its profraw into the list of

@@ -1259,17 +1259,18 @@ pub(crate) fn resolve_user_rustflags(
     let env_overrides_config = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()
         || std::env::var_os("RUSTFLAGS").is_some();
     let cli_targets = cli_targets(nextest_args);
-    if !env_overrides_config {
-        let target_fixed =
-            !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
-        reject_included_build_settings(project_root, target_fixed)?;
-    }
     let config = cargo_config2::Config::load_with_cwd(project_root)
         .context("failed to load cargo configuration")?;
-    let build_merge = BuildRustflagsMerge::load(project_root, env_overrides_config)?;
     let targets = config
         .build_target_for_config(cli_targets.iter().map(String::as_str))
         .context("failed to resolve the build target")?;
+    if !env_overrides_config {
+        let target_fixed =
+            !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
+        let triples: Vec<String> = targets.iter().map(|t| t.triple().to_string()).collect();
+        reject_included_build_settings(project_root, target_fixed, &triples)?;
+    }
+    let build_merge = BuildRustflagsMerge::load(project_root, env_overrides_config)?;
     let mut resolved: Option<Vec<String>> = None;
     for target in targets {
         let flags = match &build_merge {
@@ -1367,7 +1368,8 @@ fn merge_build_tier(resolved: Vec<String>, file: &[String], env: &[String]) -> V
 
 /// Errors if a cargo config file `include`s — directly or transitively — a
 /// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`,
-/// `build.target`, or `target.<triple>` / `target.<cfg>.rustflags`.
+/// `build.target`, or `target.<cfg>.rustflags` / `target.<triple>.rustflags`
+/// for one of the resolved build `triples`.
 ///
 /// Cargo (1.94+) merges `include = ["flags.toml"]` /
 /// `include = [{ path = "…", optional = true }]` into the including file, but
@@ -1377,9 +1379,19 @@ fn merge_build_tier(resolved: Vec<String>, file: &[String], env: &[String]) -> V
 /// again, one indirection further. Includes that set unrelated keys (aliases,
 /// `[env]`, …) are fine, and so is an included `build.target` when
 /// `target_fixed` — `--target` in the passthrough or `CARGO_BUILD_TARGET`
-/// already decides the target, so the file can't change it. A missing include
-/// is skipped: cargo reports it itself, or ignores it when it's optional.
-fn reject_included_build_settings(project_root: &Path, target_fixed: bool) -> Result<()> {
+/// already decides the target, so the file can't change it. So is a
+/// `target.<triple>` table for a triple this build doesn't target: cargo never
+/// reads it. `target.<cfg>` tables are always rejected, since telling whether
+/// one matches would mean evaluating the cfg. If the target itself comes from
+/// an included `build.target`, that file is rejected on its own, so the
+/// `triples` resolved without it never let a mismatch through. A missing
+/// include is skipped: cargo reports it itself, or ignores it when it's
+/// optional.
+fn reject_included_build_settings(
+    project_root: &Path,
+    target_fixed: bool,
+    triples: &[String],
+) -> Result<()> {
     for config_path in cargo_config2::Walk::new(project_root) {
         let mut stack = vec![config_path.clone()];
         let mut seen = BTreeSet::new();
@@ -1394,7 +1406,7 @@ fn reject_included_build_settings(project_root: &Path, target_fixed: bool) -> Re
                 .parse()
                 .with_context(|| format!("failed to parse {}", path.display()))?;
             if path != config_path {
-                if let Some(key) = build_setting_key(&doc, target_fixed) {
+                if let Some(key) = build_setting_key(&doc, target_fixed, triples) {
                     bail!(
                         "{} sets `{key}` and reaches cargo through `include` in {}; \
                          collect can't resolve rustflags from included config files, so it \
@@ -1413,8 +1425,14 @@ fn reject_included_build_settings(project_root: &Path, target_fixed: bool) -> Re
 }
 
 /// The first key in `doc` that feeds rustflags resolution, if any.
-/// `build.target` counts only when nothing outranking it has fixed the target.
-fn build_setting_key(doc: &toml_edit::DocumentMut, target_fixed: bool) -> Option<&'static str> {
+/// `build.target` counts only when nothing outranking it has fixed the target;
+/// a `target.<triple>` table only when `triples` — the build targets — holds
+/// its triple.
+fn build_setting_key(
+    doc: &toml_edit::DocumentMut,
+    target_fixed: bool,
+    triples: &[String],
+) -> Option<&'static str> {
     let build = doc.get("build");
     if build.and_then(|b| b.get("rustflags")).is_some() {
         Some("build.rustflags")
@@ -1423,7 +1441,12 @@ fn build_setting_key(doc: &toml_edit::DocumentMut, target_fixed: bool) -> Option
     } else if doc
         .get("target")
         .and_then(|t| t.as_table_like())
-        .is_some_and(|t| t.iter().any(|(_, v)| v.get("rustflags").is_some()))
+        .is_some_and(|t| {
+            t.iter().any(|(key, v)| {
+                v.get("rustflags").is_some()
+                    && (key.starts_with("cfg(") || triples.iter().any(|t| t == key))
+            })
+        })
     {
         Some("target.<triple>.rustflags")
     } else {
@@ -2378,12 +2401,13 @@ mod tests {
     /// included file of aliases or `[env]` doesn't block collect.
     #[test]
     fn build_setting_key_flags_only_rustflags_inputs() {
-        let key = |src: &str| build_setting_key(&src.parse().unwrap(), false);
+        let host = ["x86_64-unknown-linux-gnu".to_string()];
+        let key = |src: &str| build_setting_key(&src.parse().unwrap(), false, &host);
         assert_eq!(key("[build]\nrustflags = []\n"), Some("build.rustflags"));
         assert_eq!(key("[build]\ntarget = \"x\"\n"), Some("build.target"));
         // Once `--target` or `CARGO_BUILD_TARGET` fixes the target, an included
         // `build.target` can't change it; included rustflags still matter.
-        let fixed = |src: &str| build_setting_key(&src.parse().unwrap(), true);
+        let fixed = |src: &str| build_setting_key(&src.parse().unwrap(), true, &host);
         assert_eq!(fixed("[build]\ntarget = \"x\"\n"), None);
         assert_eq!(
             fixed("[build]\ntarget = \"x\"\nrustflags = []\n"),
@@ -2392,6 +2416,15 @@ mod tests {
         assert_eq!(
             key("[target.'cfg(all())']\nrustflags = []\n"),
             Some("target.<triple>.rustflags")
+        );
+        assert_eq!(
+            key("[target.x86_64-unknown-linux-gnu]\nrustflags = []\n"),
+            Some("target.<triple>.rustflags")
+        );
+        // Cargo never reads rustflags for a triple the build doesn't target.
+        assert_eq!(
+            key("[target.wasm32-unknown-unknown]\nrustflags = []\n"),
+            None
         );
         // A linker or runner doesn't feed rustflags, so it's no reason to stop.
         assert_eq!(
@@ -2414,7 +2447,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("aliases.toml"), "[alias]\nx = \"test\"\n").unwrap();
-        reject_included_build_settings(tmp.path(), false).unwrap();
+        reject_included_build_settings(tmp.path(), false, &[]).unwrap();
 
         std::fs::write(
             cargo_dir.join("aliases.toml"),
@@ -2422,7 +2455,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(cargo_dir.join("flags.toml"), "[build]\nrustflags = []\n").unwrap();
-        let err = reject_included_build_settings(tmp.path(), false)
+        let err = reject_included_build_settings(tmp.path(), false, &[])
             .unwrap_err()
             .to_string();
         assert!(
