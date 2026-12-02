@@ -1243,8 +1243,8 @@ pub(crate) struct RustFlags {
 ///
 /// Cargo merges `CARGO_BUILD_RUSTFLAGS` with the config files'
 /// `build.rustflags` (file values first, as for every array config value),
-/// where cargo-config2 replaces the file value; [`load_cargo_config`] restores
-/// cargo's merge.
+/// where cargo-config2 replaces the file value; [`BuildRustflagsMerge`]
+/// restores cargo's merge.
 ///
 /// cargo-config2 doesn't follow cargo's config `include`, so a setting that
 /// reaches cargo only through an included file is rejected up front by
@@ -1264,17 +1264,22 @@ pub(crate) fn resolve_user_rustflags(
             !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
         reject_included_build_settings(project_root, target_fixed)?;
     }
-    let config = load_cargo_config(project_root, env_overrides_config)?;
+    let config = cargo_config2::Config::load_with_cwd(project_root)
+        .context("failed to load cargo configuration")?;
+    let build_merge = BuildRustflagsMerge::load(project_root, env_overrides_config)?;
     let targets = config
         .build_target_for_config(cli_targets.iter().map(String::as_str))
         .context("failed to resolve the build target")?;
     let mut resolved: Option<Vec<String>> = None;
     for target in targets {
-        let flags = config
-            .rustflags(&target)
-            .with_context(|| format!("failed to resolve rustflags for {}", target.triple()))?
-            .map(|f| f.flags)
-            .unwrap_or_default();
+        let flags = match &build_merge {
+            Some(merge) => merge.rustflags(&target),
+            None => config
+                .rustflags(&target)
+                .map(|f| f.map(|f| f.flags).unwrap_or_default())
+                .map_err(anyhow::Error::from),
+        }
+        .with_context(|| format!("failed to resolve rustflags for {}", target.triple()))?;
         match &resolved {
             None => resolved = Some(flags),
             Some(prev) if *prev == flags => {}
@@ -1287,62 +1292,77 @@ pub(crate) fn resolve_user_rustflags(
     Ok(resolved.unwrap_or_default())
 }
 
-/// The cargo configuration at `project_root`, with `build.rustflags` merged
-/// the way cargo merges it.
+/// Restores cargo's merge of `CARGO_BUILD_RUSTFLAGS` into the build tier.
 ///
-/// cargo-config2 0.1.45 lets `CARGO_BUILD_RUSTFLAGS` replace the config
-/// files' `build.rustflags`; cargo appends the variable's flags to the file
-/// value instead. So when the variable is set, load once without it to read
-/// the file value, then load again with the variable holding both sets — the
-/// tier choice (`target.*` over `build.*`) stays with cargo-config2. When
-/// `env_overrides_config` (`RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set),
-/// neither `build.rustflags` source is read, so there's nothing to merge.
-fn load_cargo_config(
-    project_root: &Path,
-    env_overrides_config: bool,
-) -> Result<cargo_config2::Config> {
-    let load = |options| {
-        cargo_config2::Config::load_with_options(project_root, options)
-            .context("failed to load cargo configuration")
-    };
-    let env_flags = match std::env::var_os("CARGO_BUILD_RUSTFLAGS") {
-        Some(flags) if !env_overrides_config => flags,
-        _ => return load(cargo_config2::ResolveOptions::default()),
-    };
-    let env_without =
-        || std::env::vars_os().filter(|(k, _)| k.as_os_str() != "CARGO_BUILD_RUSTFLAGS");
-    let from_files = load(cargo_config2::ResolveOptions::default().env(env_without()))?;
-    let Some(file_flags) = from_files.build.rustflags else {
-        return load(cargo_config2::ResolveOptions::default());
-    };
-    let env_flags = env_flags
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("CARGO_BUILD_RUSTFLAGS is not valid UTF-8"))?;
-    let merged = merge_build_rustflags(&file_flags.flags, &env_flags)?;
-    load(
-        cargo_config2::ResolveOptions::default()
-            .env(env_without().chain([("CARGO_BUILD_RUSTFLAGS".into(), merged.into())])),
-    )
+/// cargo-config2 0.1.45 lets the variable replace the config files'
+/// `build.rustflags`; cargo appends the variable's flags to the file value
+/// instead. The merge only matters when the build tier is the one cargo uses —
+/// any `target.<triple>` / `target.<cfg>` rustflags win outright and leave
+/// both build-level sources unread. So `probe` resolves with the variable
+/// replaced by [`BUILD_TIER_PROBE`]: a target whose flags come back as exactly
+/// that marker uses the build tier, and gets `file` followed by `env`.
+struct BuildRustflagsMerge {
+    probe: cargo_config2::Config,
+    file: Vec<String>,
+    env: Vec<String>,
 }
 
-/// `file` (the config files' `build.rustflags`) followed by the
-/// space-separated `env` (`CARGO_BUILD_RUSTFLAGS`), re-joined into the
-/// space-separated form the variable takes. A file flag containing
-/// whitespace can't survive that round trip, so it errors.
-fn merge_build_rustflags(file: &[String], env: &str) -> Result<String> {
-    if let Some(flag) = file.iter().find(|f| f.contains(char::is_whitespace)) {
-        bail!(
-            "`build.rustflags` in a cargo config file contains {flag:?}, which has a space, and \
-             CARGO_BUILD_RUSTFLAGS is also set; collect can't merge the two the way cargo does. \
-             Set the flags in one place"
-        );
+/// A rustflag no config writes, standing in for `CARGO_BUILD_RUSTFLAGS` so
+/// [`BuildRustflagsMerge`] can tell which tier cargo-config2 picked.
+const BUILD_TIER_PROBE: &str = "--cfg=cargo_affected_build_tier_probe";
+
+impl BuildRustflagsMerge {
+    /// `None` unless `CARGO_BUILD_RUSTFLAGS` is set and read: with `RUSTFLAGS`
+    /// or `CARGO_ENCODED_RUSTFLAGS` set (`env_overrides_config`), cargo reads
+    /// neither build-level source.
+    fn load(project_root: &Path, env_overrides_config: bool) -> Result<Option<Self>> {
+        let env = match std::env::var_os("CARGO_BUILD_RUSTFLAGS") {
+            Some(flags) if !env_overrides_config => flags
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("CARGO_BUILD_RUSTFLAGS is not valid UTF-8"))?,
+            _ => return Ok(None),
+        };
+        let env_without =
+            || std::env::vars_os().filter(|(k, _)| k.as_os_str() != "CARGO_BUILD_RUSTFLAGS");
+        let load = |options| {
+            cargo_config2::Config::load_with_options(project_root, options)
+                .context("failed to load cargo configuration")
+        };
+        let file = load(cargo_config2::ResolveOptions::default().env(env_without()))?
+            .build
+            .rustflags
+            .map(|f| f.flags)
+            .unwrap_or_default();
+        let probe = load(cargo_config2::ResolveOptions::default().env(
+            env_without().chain([("CARGO_BUILD_RUSTFLAGS".into(), BUILD_TIER_PROBE.into())]),
+        ))?;
+        Ok(Some(Self {
+            probe,
+            file,
+            env: env.split_whitespace().map(str::to_string).collect(),
+        }))
     }
-    Ok(file
-        .iter()
-        .map(String::as_str)
-        .chain(env.split_whitespace())
-        .collect::<Vec<_>>()
-        .join(" "))
+
+    fn rustflags(&self, target: &cargo_config2::TargetTripleRef<'_>) -> Result<Vec<String>> {
+        let flags = self
+            .probe
+            .rustflags(target)?
+            .map(|f| f.flags)
+            .unwrap_or_default();
+        Ok(merge_build_tier(flags, &self.file, &self.env))
+    }
+}
+
+/// `resolved` — one target's flags with [`BUILD_TIER_PROBE`] standing in for
+/// `CARGO_BUILD_RUSTFLAGS` — as cargo would build with: the build tier's
+/// `file` and `env` flags when `resolved` is just the probe, else `resolved`
+/// unchanged, since a target tier took precedence.
+fn merge_build_tier(resolved: Vec<String>, file: &[String], env: &[String]) -> Vec<String> {
+    if resolved == [BUILD_TIER_PROBE] {
+        file.iter().chain(env).cloned().collect()
+    } else {
+        resolved
+    }
 }
 
 /// Errors if a cargo config file `include`s — directly or transitively — a
@@ -2411,15 +2431,20 @@ mod tests {
         );
     }
 
-    /// Cargo appends `CARGO_BUILD_RUSTFLAGS` to the files' `build.rustflags`.
+    /// Cargo appends `CARGO_BUILD_RUSTFLAGS` to the files' `build.rustflags`
+    /// when the build tier is used, and ignores both when a target tier wins.
     #[test]
-    fn merge_build_rustflags_appends_env_to_file() {
-        let file = ["--cfg".to_string(), "file_probe".to_string()];
+    fn merge_build_tier_only_merges_when_the_build_tier_is_used() {
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let file = v(&["--remap-path-prefix=/old path=/src"]);
+        let env = v(&["--cfg", "env_probe"]);
         assert_eq!(
-            merge_build_rustflags(&file, " --cfg  env_probe ").unwrap(),
-            "--cfg file_probe --cfg env_probe"
+            merge_build_tier(v(&[BUILD_TIER_PROBE]), &file, &env),
+            v(&["--remap-path-prefix=/old path=/src", "--cfg", "env_probe"])
         );
-        let spaced = ["--cfg".to_string(), "probe=\"a b\"".to_string()];
-        assert!(merge_build_rustflags(&spaced, "--cfg env_probe").is_err());
+        assert_eq!(
+            merge_build_tier(v(&["--cfg", "target_probe"]), &file, &env),
+            v(&["--cfg", "target_probe"])
+        );
     }
 }

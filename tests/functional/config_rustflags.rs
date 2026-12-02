@@ -296,3 +296,43 @@ fn included_build_target_is_fine_when_env_sets_the_target() {
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 }
+
+#[test]
+fn target_tier_rustflags_win_over_merged_build_rustflags() {
+    // Any `target.*` rustflags outrank the whole build tier, so cargo passes
+    // only `--cfg affected_probe` here: neither the file's `build.rustflags`
+    // (whose space couldn't travel through `CARGO_BUILD_RUSTFLAGS`) nor the
+    // variable reaches rustc. Collect must pick the tier before merging.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_project(
+        dir,
+        "sample_config_target_over_build_merge",
+        "[target.'cfg(all())']\nrustflags = [\"--cfg\", \"affected_probe\"]\n\
+         [build]\nrustflags = [\"--remap-path-prefix=/old path=/src\"]\n",
+    );
+    init_git_with_initial_commit(dir);
+    let env = [("CARGO_BUILD_RUSTFLAGS", "--cfg affected_env")];
+
+    let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
+    let out = combined_output(&collect);
+    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert!(
+        coverage_rows(dir, "answer_is_42") > 0,
+        "expected per-test coverage rows for answer_is_42:\n{out}"
+    );
+    assert_eq!(
+        coverage_rows(dir, "answer_from_env_cfg"),
+        0,
+        "CARGO_BUILD_RUSTFLAGS must not reach a build the target tier decides:\n{out}"
+    );
+
+    let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
+    let out = combined_output(&status);
+    assert!(status.status.success(), "status failed:\n{out}");
+    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
+    assert!(
+        !out.contains("(new)"),
+        "no test should be reported as new after collect:\n{out}"
+    );
+}
