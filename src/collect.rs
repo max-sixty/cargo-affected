@@ -30,10 +30,11 @@
 //!    `CRATE_ROOT_SENTINEL_END`) so any hunk in one of those files
 //!    overlaps and re-selects the test.
 //! 3. `cargo nextest list --message-format json`, with `-C instrument-coverage`
-//!    appended to the user's rustflags (`CARGO_ENCODED_RUSTFLAGS` when set,
-//!    else `RUSTFLAGS` — see [`coverage_rustflags`]), to enumerate every
-//!    binary and every testcase. This builds the instrumented binaries, so the
-//!    `run` below is a cache hit.
+//!    appended to the rustflags cargo would otherwise use — environment or
+//!    `.cargo/config.toml`, see [`resolve_user_rustflags`] — and passed through
+//!    an environment variable cargo reads first (see [`coverage_rustflags`]),
+//!    to enumerate every binary and every testcase. This builds the
+//!    instrumented binaries, so the `run` below is a cache hit.
 //! 4. Export each participating binary's coverage map **once**, with
 //!    `llvm-cov export` against an empty profile, and leave it under
 //!    `CARGO_AFFECTED_FUNCTION_MAPS_DIR`. This is the expensive half of extraction
@@ -204,8 +205,8 @@ pub(crate) fn collect(
         .collect();
 
     let rustflags = coverage_rustflags(
-        std::env::var_os("CARGO_ENCODED_RUSTFLAGS"),
-        std::env::var("RUSTFLAGS").unwrap_or_default(),
+        resolve_user_rustflags(project_root, nextest_args)?,
+        std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some(),
     )?;
 
     // List first. Gives us the stable (package, target, kind) → binary_id map
@@ -1222,45 +1223,101 @@ pub(crate) struct RustFlags {
     pub(crate) value: String,
 }
 
-/// The user's rustflags with `-C instrument-coverage` appended, in whichever
-/// variable cargo will actually read.
+/// The rustflags cargo would build the test binaries with, from every source
+/// cargo reads them from.
 ///
-/// Cargo takes `CARGO_ENCODED_RUSTFLAGS` in preference to `RUSTFLAGS`: once the
-/// encoded variable is set — even to the empty string, which means "no flags"
-/// — `RUSTFLAGS` is ignored. Appending to `RUSTFLAGS` alone would then leave
-/// the build uninstrumented. The encoded form separates arguments with the
-/// ASCII unit separator (`\x1f`) so an argument may contain spaces; the
-/// coverage flags are appended as two more `\x1f`-separated arguments,
-/// leaving the user's argument boundaries untouched.
+/// Cargo's sources are mutually exclusive — `CARGO_ENCODED_RUSTFLAGS`, then
+/// `RUSTFLAGS`, then `target.<triple>` / `target.<cfg>.rustflags`, then
+/// `build.rustflags` — and only the first one present is used. Collect has to
+/// set one of the environment variables to add `-C instrument-coverage`, which
+/// would silently shadow any flags from `.cargo/config.toml`; resolving them
+/// here and carrying them along keeps the instrumented build compiling the
+/// same code `run` and `status` see (#184).
 ///
-/// `encoded` and `plain` are the values of `CARGO_ENCODED_RUSTFLAGS` and
-/// `RUSTFLAGS`, passed in so the precedence is testable without mutating the
-/// process environment.
-pub(crate) fn coverage_rustflags(
-    encoded: Option<std::ffi::OsString>,
-    plain: String,
-) -> Result<RustFlags> {
-    if let Some(encoded) = encoded {
-        let Ok(mut value) = encoded.into_string() else {
-            bail!("CARGO_ENCODED_RUSTFLAGS is not valid UTF-8");
-        };
-        if !value.is_empty() {
-            value.push('\x1f');
+/// Config discovery starts at `project_root`, the directory every cargo child
+/// runs in. The target is the one cargo would build for: `--target` in the
+/// passthrough, else `build.target` / `CARGO_BUILD_TARGET`, else the host —
+/// which is also what `target.<cfg>` tables are matched against. Several
+/// targets with different flags can't share one environment variable, so that
+/// case errors rather than instrumenting some of them with the wrong flags.
+pub(crate) fn resolve_user_rustflags(
+    project_root: &Path,
+    nextest_args: &[String],
+) -> Result<Vec<String>> {
+    let config = cargo_config2::Config::load_with_cwd(project_root)
+        .context("failed to load cargo configuration")?;
+    let cli_targets = cli_targets(nextest_args);
+    let targets = config
+        .build_target_for_config(cli_targets.iter().map(String::as_str))
+        .context("failed to resolve the build target")?;
+    let mut resolved: Option<Vec<String>> = None;
+    for target in targets {
+        let flags = config
+            .rustflags(&target)
+            .with_context(|| format!("failed to resolve rustflags for {}", target.triple()))?
+            .map(|f| f.flags)
+            .unwrap_or_default();
+        match &resolved {
+            None => resolved = Some(flags),
+            Some(prev) if *prev == flags => {}
+            Some(prev) => bail!(
+                "the build targets resolve to different rustflags ({prev:?} vs {flags:?}); \
+                 collect passes one set to every target, so run it once per target"
+            ),
         }
-        value.push_str("-C\x1finstrument-coverage");
+    }
+    Ok(resolved.unwrap_or_default())
+}
+
+/// Values of `--target` in the passthrough, before any `--` (past it, arguments
+/// belong to the test binaries).
+fn cli_targets(nextest_args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut iter = nextest_args.iter().take_while(|a| a.as_str() != "--");
+    while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--target=") {
+            out.push(value.to_string());
+        } else if arg == "--target" {
+            if let Some(value) = iter.next() {
+                out.push(value.clone());
+            }
+        }
+    }
+    out
+}
+
+/// `user` — the flags [`resolve_user_rustflags`] found — with
+/// `-C instrument-coverage` appended, in an environment variable cargo reads
+/// ahead of every config-file source.
+///
+/// Both variables outrank the config file, so either carries the full set.
+/// `RUSTFLAGS` is the default, matching what a test that spawns its own cargo
+/// would inherit and override outside collect. It splits on whitespace, so it
+/// can't hold an argument containing a space (`--cfg probe="a b"`); the
+/// encoded variable — arguments separated by the ASCII unit separator,
+/// `\x1f` — is used for those, and whenever the user set
+/// `CARGO_ENCODED_RUSTFLAGS` themselves, since cargo would otherwise ignore a
+/// `RUSTFLAGS` set alongside it.
+///
+/// `encoded_set` is whether `CARGO_ENCODED_RUSTFLAGS` is in the environment
+/// (set but empty counts), passed in so the choice is testable without
+/// mutating the process environment.
+pub(crate) fn coverage_rustflags(user: Vec<String>, encoded_set: bool) -> Result<RustFlags> {
+    let mut flags = cargo_config2::Flags::from(user);
+    flags.push("-C");
+    flags.push("instrument-coverage");
+    if encoded_set || flags.flags.iter().any(|f| f.contains(char::is_whitespace)) {
+        let value = flags
+            .encode()
+            .context("a rustflag contains the \\x1f separator CARGO_ENCODED_RUSTFLAGS uses")?;
         return Ok(RustFlags {
             var: "CARGO_ENCODED_RUSTFLAGS",
             value,
         });
     }
-    let mut value = plain;
-    if !value.is_empty() {
-        value.push(' ');
-    }
-    value.push_str("-C instrument-coverage");
     Ok(RustFlags {
         var: "RUSTFLAGS",
-        value,
+        value: flags.flags.join(" "),
     })
 }
 
@@ -1532,14 +1589,33 @@ fn current_target() -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn coverage_rustflags_extends_encoded_flags_when_set() {
-        let rf = coverage_rustflags(
-            Some("--cfg\x1fprobe=\"a b\"".into()),
-            "-C opt-level=3".into(),
-        )
-        .unwrap();
+    fn coverage_rustflags_appends_to_rustflags_by_default() {
+        let rf = coverage_rustflags(vec!["-C".into(), "opt-level=3".into()], false).unwrap();
+        assert_eq!(rf.var, "RUSTFLAGS");
+        assert_eq!(rf.value, "-C opt-level=3 -C instrument-coverage");
+    }
+
+    #[test]
+    fn coverage_rustflags_with_no_user_flags() {
+        let rf = coverage_rustflags(Vec::new(), false).unwrap();
+        assert_eq!(rf.var, "RUSTFLAGS");
+        assert_eq!(rf.value, "-C instrument-coverage");
+    }
+
+    #[test]
+    fn coverage_rustflags_keeps_encoded_when_user_set_it() {
+        // Cargo reads a set-but-empty CARGO_ENCODED_RUSTFLAGS as "no flags"
+        // and ignores RUSTFLAGS, so the coverage flags must go there.
+        let rf = coverage_rustflags(Vec::new(), true).unwrap();
         assert_eq!(rf.var, "CARGO_ENCODED_RUSTFLAGS");
-        // The user's argument containing a space stays one argument.
+        assert_eq!(rf.value, "-C\x1finstrument-coverage");
+    }
+
+    #[test]
+    fn coverage_rustflags_encodes_an_argument_with_a_space() {
+        // A config-file flag can hold a space; RUSTFLAGS would split it.
+        let rf = coverage_rustflags(vec!["--cfg".into(), "probe=\"a b\"".into()], false).unwrap();
+        assert_eq!(rf.var, "CARGO_ENCODED_RUSTFLAGS");
         assert_eq!(
             rf.value.split('\x1f').collect::<Vec<_>>(),
             ["--cfg", "probe=\"a b\"", "-C", "instrument-coverage"]
@@ -1547,19 +1623,21 @@ mod tests {
     }
 
     #[test]
-    fn coverage_rustflags_set_but_empty_encoded_still_wins() {
-        // Cargo reads a set-but-empty CARGO_ENCODED_RUSTFLAGS as "no flags"
-        // and ignores RUSTFLAGS, so the coverage flags must go there.
-        let rf = coverage_rustflags(Some("".into()), "-C opt-level=3".into()).unwrap();
-        assert_eq!(rf.var, "CARGO_ENCODED_RUSTFLAGS");
-        assert_eq!(rf.value, "-C\x1finstrument-coverage");
-    }
-
-    #[test]
-    fn coverage_rustflags_appends_to_rustflags_when_encoded_unset() {
-        let rf = coverage_rustflags(None, "-C opt-level=3".into()).unwrap();
-        assert_eq!(rf.var, "RUSTFLAGS");
-        assert_eq!(rf.value, "-C opt-level=3 -C instrument-coverage");
+    fn cli_targets_reads_both_spellings_before_separator() {
+        let args: Vec<String> = [
+            "--target",
+            "a-b-c",
+            "--target-dir",
+            "x",
+            "--target=d-e-f",
+            "--",
+            "--target",
+            "ignored",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(cli_targets(&args), ["a-b-c", "d-e-f"]);
     }
 
     use super::*;

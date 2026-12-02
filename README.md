@@ -74,8 +74,9 @@ nextest run`: always at least as safe.
 2. `llvm-cov export` reads each test binary's coverage map once — where every
    instrumented function lives in the source. That doesn't vary per test, and
    it's the expensive part.
-3. `cargo nextest run` runs the tests with `-C instrument-coverage` and a
-   per-test `LLVM_PROFILE_FILE`.
+3. `cargo nextest run` runs the tests with `-C instrument-coverage` appended
+   to the rustflags cargo would otherwise use (from the environment or
+   `.cargo/config.toml`) and a per-test `LLVM_PROFILE_FILE`.
 4. For each test, `llvm-profdata` merges its profraw into the list of
    functions it executed, and those are looked up in the map from step 2.
 5. Per `(test, file, function)`, the min/max line span is stored in

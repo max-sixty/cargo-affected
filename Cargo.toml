@@ -25,6 +25,7 @@ test = false
 [dependencies]
 anyhow = "1"
 camino = { version = "1", features = ["serde1"] }
+cargo-config2 = "0.1.45"
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 rusqlite = { version = "0.31", features = ["bundled"] }
