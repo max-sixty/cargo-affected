@@ -1,6 +1,6 @@
 # `--report-json` schema
 
-`cargo affected run` and `cargo affected status` accept
+`cargo affected run`, `cargo affected status`, and `cargo affected collect` accept
 `--report-json <PATH>` to write a structured diagnostic artifact
 alongside their normal stderr output. The artifact's purpose is to make
 test selection self-explanatory: which file pulled which test in by
@@ -49,7 +49,7 @@ cargo affected run    --report-json target/affected/report.json --report-detail 
 |---|---|---|
 | `schema_version` | integer | Bumped on any incompatible change. |
 | `cargo_affected_version` | string | Crate version that produced the report. |
-| `command` | string | `"run"` or `"status"`. |
+| `command` | string | `"run"`, `"status"`, or `"collect"`. |
 | `cache` | object | See [Cache](#cache). |
 | `selection` | object | See [Selection](#selection). |
 

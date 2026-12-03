@@ -108,6 +108,15 @@ nextest run`: always at least as safe.
    the same package that links the lib (bins, integration tests), and every
    test in workspace packages that transitively depend on it.
 
+
+### Shadow selection during collection
+
+`cargo affected collect --report-json target/selection.json --report-detail full`
+predicts selection against the previous compatible coverage database using the
+instrumented test listing, then runs the full suite and refreshes the database.
+The report is advisory; it does not skip tests. A stale report is removed before
+collection; a missing report indicates that a fresh prediction was unavailable.
+
 ## Accuracy model
 
 `cargo affected run` is an approximation — it trades correctness for speed.
