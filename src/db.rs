@@ -36,7 +36,8 @@
 //! --diff` can leave unaffected tests anchored at their original sha while
 //! re-anchoring the rerun ones at the new HEAD. Multiple shas can coexist for
 //! the same fingerprint; query callers iterate over distinct shas to compute
-//! ranges anchored at each.
+//! ranges anchored at each. Rows `--diff` didn't rerun stay at their older,
+//! still-reachable sha until `cargo affected clean`.
 //!
 //! `env_fingerprint` (see `fingerprint.rs`) is a SHA-256 hex of inputs that
 //! would globally invalidate cached coverage (Cargo.lock, Cargo.toml files,

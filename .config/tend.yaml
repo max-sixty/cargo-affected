@@ -6,7 +6,7 @@ workflows:
     - ci
 
 # The functional suite shells out to `cargo nextest` and to the `llvm-tools`
-# binaries (`llvm-profdata`, `llvm-cov`) — see CLAUDE.md. Neither ships with the
+# binaries (`llvm-profdata`, `llvm-cov`) — see AGENTS.md. Neither ships with the
 # runner image, so they are installed here, before the agent starts: the agent
 # sees the job's own checkout and home, so what this step installs is on its
 # PATH. Each install is followed by an assertion so a broken toolchain fails

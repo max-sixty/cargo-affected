@@ -19,6 +19,10 @@
 //! tests anchored only there surface as `stranded_tests` so they're rerun
 //! rather than silently dropped. A sha that has merely diverged from HEAD (a
 //! sibling) stays reachable and is diffed like any other.
+//!
+//! Config-rule hits (see [`crate::config`]) are a disjoint category: a rule
+//! rescues a known test coverage did not select, and never inflates the
+//! coverage-overlap counts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
