@@ -24,11 +24,13 @@
 mod cache_miss;
 mod clean;
 mod config_rule;
+mod config_rustflags;
 mod db_has_function_ranges;
 mod diff_collect;
 mod dirty;
 mod drift;
 mod duplicate_target_names;
+mod encoded_rustflags;
 mod fingerprint;
 mod lib_bin_collision;
 mod narrowing;

@@ -74,8 +74,19 @@ nextest run`: always at least as safe.
 2. `llvm-cov export` reads each test binary's coverage map once — where every
    instrumented function lives in the source. That doesn't vary per test, and
    it's the expensive part.
-3. `cargo nextest run` runs the tests with `-C instrument-coverage` and a
-   per-test `LLVM_PROFILE_FILE`.
+3. `cargo nextest run` runs the tests with `-C instrument-coverage` appended
+   to the rustflags cargo would otherwise use (from the environment or
+   `.cargo/config.toml`, with `CARGO_BUILD_RUSTFLAGS` appended to
+   `build.rustflags` as cargo does) and a per-test `LLVM_PROFILE_FILE`.
+   Rustflags set in a file pulled in by a config `include` aren't resolved,
+   so `collect` stops with an error naming the file rather than building
+   without them — unless `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` is set, in
+   which case cargo ignores config-file rustflags anyway, or they sit in a
+   `[target.<triple>]` table for a target the build doesn't use, or they're
+   `build.rustflags` and a `[target]` table in the regular config files
+   already supplies the rustflags cargo uses. An included
+   `build.target` gets the same error unless `--target` or
+   `CARGO_BUILD_TARGET` already picks the target.
 4. For each test, `llvm-profdata` merges its profraw into the list of
    functions it executed, and those are looked up in the map from step 2.
    A workspace `[[bin]]` the test runs (`CARGO_BIN_EXE_*`, and anything that
@@ -84,8 +95,8 @@ nextest run`: always at least as safe.
    test's crate roots.
 5. Per `(test, file, function)`, the min/max line span is stored in
    `target/affected/coverage.db` (SQLite), keyed by a fingerprint of
-   `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, and
-   `CARGO_BUILD_TARGET`. The git HEAD sha is recorded alongside.
+   `Cargo.lock`, all workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`,
+   `CARGO_ENCODED_RUSTFLAGS` (when set), and `CARGO_BUILD_TARGET`. The git HEAD sha is recorded alongside.
 
 `run`:
 
@@ -127,8 +138,8 @@ CI should still run the full suite.
   llvm-cov — a change confined to one selects no test. [Input
   rules](#input-rules) close this for inputs you can name.
 - **Build-time inputs not in the fingerprint.** The fingerprint covers
-  `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, and
-  `CARGO_BUILD_TARGET`. Changes to `build.rs`, `rust-toolchain.toml`, or
+  `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`,
+  `CARGO_ENCODED_RUSTFLAGS` (when set), and `CARGO_BUILD_TARGET`. Changes to `build.rs`, `rust-toolchain.toml`, or
   `.cargo/config.toml` don't currently invalidate the cache.
 - **Proc-macro crate source.** A proc-macro's own source files compile into
   a host dylib, not the test binary, so editing a proc-macro crate won't
@@ -205,7 +216,7 @@ the current source's checksums against the stored ones on every test run.
 | Persistent state        | SQLite at `target/affected/coverage.db` (per-test line ranges + env fingerprint + collect_sha) | SQLite at `.testmondata` (per-test block checksums)               | None                                                 | Build graph + remote cache             |
 | When state updates      | Explicit `cargo affected collect`                                           | Silently after every test run                                     | n/a                                                  | On every build                         |
 | Whitespace/comment edits | Count as changes (text diff)                                                | Ignored (checksums stable across formatting)                      | Count (file mtime / diff)                            | Ignored (no source diff)               |
-| Env invalidation        | Fingerprint: `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_BUILD_TARGET` | Python version, env vars, installed package versions             | n/a                                                  | Toolchain + declared inputs            |
+| Env invalidation        | Fingerprint: `Cargo.lock`, workspace `Cargo.toml`s, `rustc -vV`, `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_TARGET` | Python version, env vars, installed package versions             | n/a                                                  | Toolchain + declared inputs            |
 | Falls back to full run when | Fingerprint mismatch, every recorded `collect_sha` missing from the repo, no coverage yet | DB schema mismatch                                                | No git repo / no merge base                          | n/a                                    |
 
 The trade-off:

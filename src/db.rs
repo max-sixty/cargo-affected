@@ -40,7 +40,8 @@
 //!
 //! `env_fingerprint` (see `fingerprint.rs`) is a SHA-256 hex of inputs that
 //! would globally invalidate cached coverage (Cargo.lock, Cargo.toml files,
-//! rustc version, RUSTFLAGS, CARGO_BUILD_TARGET). Every query is scoped to the
+//! rustc version, RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS when set,
+//! CARGO_BUILD_TARGET). Every query is scoped to the
 //! caller's current fingerprint, so a mismatch naturally reads as "no data"
 //! without any special-case invalidation path.
 
