@@ -17,7 +17,7 @@ use crate::{cargo_affected, combined_output, git, init_git_with_initial_commit, 
 /// Crate whose only test reads `golden.txt` at runtime and compares it to what
 /// `greeting()` returns — a hermetic stand-in for an insta snapshot or doc-sync
 /// test. `package` is the Cargo package name; give each scenario its own (see
-/// `tests/CLAUDE.md`).
+/// `tests/AGENTS.md`).
 fn write_golden_project(dir: &Path, package: &str) {
     std::fs::write(
         dir.join("Cargo.toml"),
@@ -184,7 +184,7 @@ fn config_rule_rescues_committed_added_input() {
 
 /// A bogus filterset in `[*.metadata.affected]` that nextest's parser rejects
 /// must error end-to-end, not get swallowed into a silent skip. The "fail
-/// loudly" principle (CLAUDE.md) is load-bearing here: a typo'd filterset that
+/// loudly" principle (AGENTS.md) is load-bearing here: a typo'd filterset that
 /// silently selected zero tests would re-open the very gap the rule exists to
 /// close.
 #[test]

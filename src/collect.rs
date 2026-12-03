@@ -54,7 +54,16 @@
 //!    external watcher or completion heuristic — the completion signal is the
 //!    test process exiting. See [`crate::shim`].
 //! 7. After nextest exits, read the per-test result files and store mappings
-//!    + collect_sha in the DB keyed by (binary_id, test_name).
+//!    and collect_sha in the DB keyed by (binary_id, test_name). Functions a
+//!    test reached through a Cargo-built executable it spawned come back as
+//!    `unattributed`; they are resolved here against maps of nextest's
+//!    `non-test-binaries`, exported only when some test spawned something
+//!    (see [`executable_maps`] and [`crate::coverage::ExecutableMaps`]).
+//!
+//! This module also owns the test-selection plumbing `run` shares:
+//! [`nextest_filter_expr`] builds the filterset, and [`write_nextest_config`]
+//! hands it to nextest as a `default-filter` in a generated config file, so an
+//! arbitrarily large selection never overflows the OS command-line limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

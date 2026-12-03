@@ -13,6 +13,11 @@
 //! `[workspace.metadata.affected]`, holds this tool's own input rules, which
 //! must be editable without invalidating the cache.
 //!
+//! `.cargo/config.toml` is not hashed, although `collect` builds with the
+//! rustflags it sets (see `collect::resolve_user_rustflags`). Changing a
+//! config-file rustflag therefore keeps the fingerprint; only the
+//! environment-variable forms above invalidate the cache.
+//!
 //! [`compute`] returns both the composite hex digest (for cache scoping) and
 //! per-component hashes (for diagnostic "which input changed?" reporting).
 //! Inputs are read once into memory and both digests are derived from the
