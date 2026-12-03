@@ -360,12 +360,44 @@ pub(crate) fn collect(
     // Fold each test's crate-root sentinels into its ranges. An unknown
     // binary_id means `cargo metadata` and the nextest listing diverged — a
     // real invariant break — so surface it rather than dropping coverage.
+    //
+    // Tests that spawned an instrumented process first resolve what that
+    // process ran against the maps of the Cargo-built executables.
+    let spawned = results.iter().any(|r| {
+        matches!(&r.outcome, TestOutcome::Collected { unattributed, .. } if !unattributed.is_empty())
+    });
+    let executables = if spawned && !listing.executables.is_empty() {
+        eprintln!(
+            "exporting coverage maps for {} executable{} (tests spawned instrumented processes)...",
+            listing.executables.len(),
+            plural_s(listing.executables.len()),
+        );
+        Some(executable_maps(
+            &listing.executables,
+            &project.bin_crate_roots(&git_prefix),
+            &function_maps_dir,
+            &llvm_profdata,
+            &llvm_cov,
+            &coverage::DbKeys {
+                root: &canonical_root,
+                git_prefix: &git_prefix,
+            },
+        )?)
+    } else {
+        None
+    };
     let mut mappings: Vec<(TestId, BTreeSet<HitRange>)> = Vec::new();
     let mut unknown_binaries: BTreeSet<String> = BTreeSet::new();
     let mut skipped = 0usize;
     for result in results {
         match result.outcome {
-            TestOutcome::Collected { mut ranges } => {
+            TestOutcome::Collected {
+                mut ranges,
+                unattributed,
+            } => {
+                if let Some(executables) = &executables {
+                    ranges.extend(executables.join(&unattributed));
+                }
                 let test_id = TestId::new(result.binary_id, result.test_name);
                 let Some(pkg_ranges) = crate_root_ranges_by_binary_id.get(&test_id.binary_id)
                 else {
@@ -559,58 +591,15 @@ fn write_function_maps(
     llvm_cov: &Path,
     keys: &coverage::DbKeys,
 ) -> Result<()> {
-    // An empty text profile merges into a valid profile containing no records,
-    // which is exactly what "report every function as unexecuted" needs.
-    let proftext = function_maps_dir.join("empty.proftext");
-    let profdata = function_maps_dir.join("empty.profdata");
-    std::fs::write(&proftext, "").context("failed to write the empty profile")?;
-    let merge = Command::new(llvm_profdata)
-        .arg("merge")
-        .arg(&proftext)
-        .arg("-o")
-        .arg(&profdata)
-        .output()
-        .context("failed to run llvm-profdata merge")?;
-    if !merge.status.success() {
-        bail!(
-            "llvm-profdata merge failed to build an empty profile: {}",
-            String::from_utf8_lossy(&merge.stderr).trim(),
-        );
-    }
-
+    let profdata = empty_profile(function_maps_dir, llvm_profdata)?;
     for binary in binaries {
-        // POSIX ERE — no negative lookahead, so the regex enumerates prefixes
-        // to drop. It shrinks `files[]` but leaves `functions[]` (the bulk of
-        // the JSON) intact; `coverage::build_function_map` filters
-        // authoritatively by giving each path a key (`coverage::DbKeys`).
-        let export = Command::new(llvm_cov)
-            .arg("export")
-            .arg("--format=text")
-            .arg(format!("--instr-profile={}", profdata.display()))
-            .arg("--ignore-filename-regex=/rustc/|/\\.cargo/|/target/")
-            .arg(&binary.binary_path)
-            .output()
-            .with_context(|| format!("failed to run llvm-cov export for {}", binary.binary_id))?;
-        if !export.status.success() {
-            bail!(
-                "llvm-cov export failed for {}: {}",
-                binary.binary_id,
-                String::from_utf8_lossy(&export.stderr).trim(),
-            );
-        }
-        let json = String::from_utf8_lossy(&export.stdout);
-        let functions = coverage::build_function_map(&json, keys)
-            .with_context(|| format!("failed to read the coverage map of {}", binary.binary_id))?;
-        if functions.is_empty() {
-            bail!(
-                "{} has no instrumented functions under {} — every test in it \
-                 would collect nothing. Check that the project root is a \
-                 prefix of the paths the compiler recorded (a \
-                 --remap-path-prefix in RUSTFLAGS is the usual cause).",
-                binary.binary_id,
-                keys.root.display(),
-            );
-        }
+        let functions = export_function_map(
+            llvm_cov,
+            &profdata,
+            &binary.binary_path,
+            &binary.binary_id,
+            keys,
+        )?;
         let map = coverage::BinaryFunctionMap {
             binary: coverage::BinaryStamp::of(&binary.binary_path)?,
             functions,
@@ -627,11 +616,115 @@ fn write_function_maps(
 
     // Leave the directory holding nothing but maps, so anything that later
     // walks it doesn't have to know about the scaffolding.
-    for scratch in [&proftext, &profdata] {
-        std::fs::remove_file(scratch)
-            .with_context(|| format!("failed to remove {}", scratch.display()))?;
-    }
+    std::fs::remove_file(&profdata)
+        .with_context(|| format!("failed to remove {}", profdata.display()))?;
     Ok(())
+}
+
+/// Write an empty indexed profile into `dir` and return its path.
+/// `llvm-cov export` needs a profile; an empty text profile merges into a
+/// valid one containing no records, which is exactly what "report every
+/// function as unexecuted" needs.
+fn empty_profile(dir: &Path, llvm_profdata: &Path) -> Result<PathBuf> {
+    let proftext = dir.join("empty.proftext");
+    let profdata = dir.join("empty.profdata");
+    std::fs::write(&proftext, "").context("failed to write the empty profile")?;
+    let merge = Command::new(llvm_profdata)
+        .arg("merge")
+        .arg(&proftext)
+        .arg("-o")
+        .arg(&profdata)
+        .output()
+        .context("failed to run llvm-profdata merge")?;
+    std::fs::remove_file(&proftext)
+        .with_context(|| format!("failed to remove {}", proftext.display()))?;
+    if !merge.status.success() {
+        bail!(
+            "llvm-profdata merge failed to build an empty profile: {}",
+            String::from_utf8_lossy(&merge.stderr).trim(),
+        );
+    }
+    Ok(profdata)
+}
+
+/// Export one binary's [`coverage::FunctionMap`] with `llvm-cov export`
+/// against the empty profile at `profdata`. `label` names the binary in
+/// errors.
+///
+/// A map with no functions under the project root is an error: any binary
+/// built from the project has instrumented project code, so an empty map
+/// means the paths didn't line up.
+fn export_function_map(
+    llvm_cov: &Path,
+    profdata: &Path,
+    binary_path: &Path,
+    label: &str,
+    keys: &coverage::DbKeys,
+) -> Result<coverage::FunctionMap> {
+    // POSIX ERE — no negative lookahead, so the regex enumerates prefixes
+    // to drop. It shrinks `files[]` but leaves `functions[]` (the bulk of
+    // the JSON) intact; `coverage::build_function_map` filters
+    // authoritatively by giving each path a key (`coverage::DbKeys`).
+    let export = Command::new(llvm_cov)
+        .arg("export")
+        .arg("--format=text")
+        .arg(format!("--instr-profile={}", profdata.display()))
+        .arg("--ignore-filename-regex=/rustc/|/\\.cargo/|/target/")
+        .arg(binary_path)
+        .output()
+        .with_context(|| format!("failed to run llvm-cov export for {label}"))?;
+    if !export.status.success() {
+        bail!(
+            "llvm-cov export failed for {label}: {}",
+            String::from_utf8_lossy(&export.stderr).trim(),
+        );
+    }
+    let json = String::from_utf8_lossy(&export.stdout);
+    let functions = coverage::build_function_map(&json, keys)
+        .with_context(|| format!("failed to read the coverage map of {label}"))?;
+    if functions.is_empty() {
+        bail!(
+            "{label} has no instrumented functions under {} — every test in it \
+             would collect nothing. Check that the project root is a \
+             prefix of the paths the compiler recorded (a \
+             --remap-path-prefix in RUSTFLAGS is the usual cause).",
+            keys.root.display(),
+        );
+    }
+    Ok(functions)
+}
+
+/// Export the maps of the Cargo-built executables in `listing`, for resolving
+/// the functions tests reached through the executables they spawned.
+///
+/// Runs after the tests, and only when some test produced a profile besides
+/// its own — the common suite spawns nothing and pays nothing. An executable
+/// the build didn't produce has no map to export and is left out: no test ran
+/// it.
+fn executable_maps(
+    executables: &[ExecutableEntry],
+    bin_crate_roots: &BTreeMap<(String, String), camino::Utf8PathBuf>,
+    scratch_dir: &Path,
+    llvm_profdata: &Path,
+    llvm_cov: &Path,
+    keys: &coverage::DbKeys,
+) -> Result<coverage::ExecutableMaps> {
+    let profdata = empty_profile(scratch_dir, llvm_profdata)?;
+    let mut maps = Vec::new();
+    for exe in executables {
+        if !exe.path.exists() {
+            continue;
+        }
+        let label = format!("executable {}", exe.name);
+        let functions = export_function_map(llvm_cov, &profdata, &exe.path, &label, keys)?;
+        let crate_root = bin_crate_roots
+            .get(&(exe.package_id.clone(), exe.name.clone()))
+            .cloned();
+        maps.push((functions, crate_root));
+    }
+    std::fs::remove_file(&profdata)
+        .with_context(|| format!("failed to remove {}", profdata.display()))?;
+    Ok(coverage::ExecutableMaps::new(maps))
 }
 
 /// Drop this collect's staging directories. The shim has already removed each
@@ -1204,6 +1297,19 @@ pub(crate) struct Listing {
     /// (`reason: "expression"`), and the project's own `default-filter`.
     pub(crate) excluded: BTreeSet<TestId>,
     pub(crate) binaries: Vec<BinaryEntry>,
+    /// The Cargo-built executables (`[[bin]]` targets) the build produced,
+    /// from nextest's `non-test-binaries`. A test that runs one through
+    /// `CARGO_BIN_EXE_*` leaves that executable's profile beside its own.
+    pub(crate) executables: Vec<ExecutableEntry>,
+}
+
+/// One `[[bin]]` executable in nextest's listing, named the way `cargo
+/// metadata` names its target.
+#[derive(Debug, Clone)]
+pub(crate) struct ExecutableEntry {
+    pub(crate) package_id: String,
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
 }
 
 /// One binary in nextest's listing. `binary_path` is where its coverage map
@@ -1691,7 +1797,47 @@ pub(crate) fn nextest_list(
         tests: tests.into_iter().collect(),
         excluded,
         binaries,
+        executables: non_test_executables(&json)?,
     })
+}
+
+/// The `bin-exe` entries of nextest's `rust-build-meta.non-test-binaries`,
+/// with their paths (which nextest gives relative to the target directory)
+/// made absolute. Other kinds — dylibs and the like — are loaded into a
+/// process rather than spawned as one, and aren't covered here.
+fn non_test_executables(json: &serde_json::Value) -> Result<Vec<ExecutableEntry>> {
+    let Some(meta) = json.get("rust-build-meta") else {
+        return Ok(Vec::new());
+    };
+    let Some(by_package) = meta.get("non-test-binaries").and_then(|v| v.as_object()) else {
+        return Ok(Vec::new());
+    };
+    let target_dir = meta
+        .get("target-directory")
+        .and_then(|v| v.as_str())
+        .context("nextest list `rust-build-meta` missing `target-directory`")?;
+    let mut out = Vec::new();
+    for (package_id, entries) in by_package {
+        for entry in entries.as_array().into_iter().flatten() {
+            if entry.get("kind").and_then(|v| v.as_str()) != Some("bin-exe") {
+                continue;
+            }
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .context("nextest non-test binary missing `name`")?;
+            let path = entry
+                .get("path")
+                .and_then(|v| v.as_str())
+                .context("nextest non-test binary missing `path`")?;
+            out.push(ExecutableEntry {
+                package_id: package_id.clone(),
+                name: name.to_string(),
+                path: Path::new(target_dir).join(path),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Ensure `cargo nextest` is available and recent enough that it sets
@@ -1904,6 +2050,28 @@ mod tests {
 
     use super::*;
 
+    /// `non-test-binaries` paths are relative to the target directory, and
+    /// only `bin-exe` entries are executables a test can spawn.
+    #[test]
+    fn non_test_executables_reads_bin_exes() {
+        let json = serde_json::json!({
+            "rust-build-meta": {
+                "target-directory": "/w/target",
+                "non-test-binaries": {
+                    "path+file:///w#pkg@0.1.0": [
+                        {"name": "child", "kind": "bin-exe", "path": "debug/child"},
+                        {"name": "plugin", "kind": "dylib", "path": "debug/libplugin.so"}
+                    ]
+                }
+            }
+        });
+        let exes = non_test_executables(&json).unwrap();
+        assert_eq!(exes.len(), 1);
+        assert_eq!(exes[0].package_id, "path+file:///w#pkg@0.1.0");
+        assert_eq!(exes[0].name, "child");
+        assert_eq!(exes[0].path, Path::new("/w/target").join("debug/child"));
+    }
+
     #[test]
     fn binaries_phrase_selects_the_whole_noun() {
         assert_eq!(binaries_phrase(0), "0 binaries");
@@ -1922,6 +2090,7 @@ mod tests {
                     binary_path: PathBuf::from(path),
                 })
                 .collect(),
+            executables: Vec::new(),
         }
     }
 

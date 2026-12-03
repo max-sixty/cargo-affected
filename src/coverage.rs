@@ -422,6 +422,82 @@ pub(crate) fn hit_ranges(executed: &[&str], map: &FunctionMap) -> Result<BTreeSe
     Ok(ranges)
 }
 
+/// The function maps of the Cargo-built executables a test may have spawned,
+/// indexed by name so one test's unattributed functions resolve in a lookup
+/// each rather than a pass over every map.
+///
+/// A test that runs `CARGO_BIN_EXE_<name>` leaves that executable's profile
+/// beside its own (the child inherits `LLVM_PROFILE_FILE`), but the functions
+/// in it are absent from the test binary's map: the executable's own crate is
+/// compiled into it and into nothing else. [`ExecutableMaps::join`] gives
+/// those functions their ranges.
+pub(crate) struct ExecutableMaps {
+    executables: Vec<Executable>,
+    /// Function name → indices into `executables` whose map holds it.
+    by_name: BTreeMap<String, Vec<usize>>,
+}
+
+struct Executable {
+    functions: FunctionMap,
+    /// Crate-root sentinel for the executable's own `main.rs`, when it has a
+    /// key in the database.
+    sentinel: Option<HitRange>,
+}
+
+impl ExecutableMaps {
+    pub(crate) fn new(maps: Vec<(FunctionMap, Option<Utf8PathBuf>)>) -> Self {
+        let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let executables = maps
+            .into_iter()
+            .enumerate()
+            .map(|(i, (functions, crate_root))| {
+                for name in functions.keys() {
+                    by_name.entry(name.clone()).or_default().push(i);
+                }
+                Executable {
+                    functions,
+                    sentinel: crate_root.map(HitRange::sentinel),
+                }
+            })
+            .collect();
+        Self {
+            executables,
+            by_name,
+        }
+    }
+
+    /// Ranges for the functions a test executed that its own binary's map
+    /// lacks, plus the crate-root sentinel of each executable the test is
+    /// shown to have run.
+    ///
+    /// Every match contributes its ranges, since a function's source extent is
+    /// the same whichever binary it was compiled into. The sentinel needs
+    /// stronger evidence: a function from a library that several executables
+    /// link is in all their maps, so it says only that *one* of them ran. An
+    /// executable's sentinel is attached only when the test executed a
+    /// function found in that executable's map alone — its `main`, at least,
+    /// whenever it ran at all.
+    pub(crate) fn join(&self, names: &[String]) -> BTreeSet<HitRange> {
+        let mut ranges = BTreeSet::new();
+        for name in names {
+            let Some(owners) = self.by_name.get(name) else {
+                continue;
+            };
+            for &i in owners {
+                if let Some(function) = self.executables[i].functions.get(name) {
+                    ranges.extend(function.iter().cloned());
+                }
+            }
+            if let [only] = owners.as_slice() {
+                if let Some(sentinel) = &self.executables[*only].sentinel {
+                    ranges.insert(sentinel.clone());
+                }
+            }
+        }
+        ranges
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,5 +805,67 @@ _RNvC5probe12never_called
         assert_eq!(r.line_start, 1);
         assert_eq!(r.line_end, CRATE_ROOT_SENTINEL_END);
         assert_eq!(r.line_end, i64::MAX);
+    }
+
+    fn range(file: &str, start: i64, end: i64) -> HitRange {
+        HitRange {
+            file: Utf8PathBuf::from(file),
+            line_start: start,
+            line_end: end,
+        }
+    }
+
+    /// Two executables linking one library: `child` and `other` both hold
+    /// `lib::shared`, and each holds its own `main`.
+    fn two_executables() -> ExecutableMaps {
+        let map = |entries: &[(&str, HitRange)]| -> FunctionMap {
+            entries
+                .iter()
+                .map(|(name, r)| (name.to_string(), vec![r.clone()]))
+                .collect()
+        };
+        let shared = range("src/lib.rs", 1, 3);
+        ExecutableMaps::new(vec![
+            (
+                map(&[
+                    ("lib::shared", shared.clone()),
+                    ("child::main", range("src/main.rs", 3, 8)),
+                ]),
+                Some(Utf8PathBuf::from("src/main.rs")),
+            ),
+            (
+                map(&[
+                    ("lib::shared", shared),
+                    ("other::main", range("src/bin/other.rs", 1, 3)),
+                ]),
+                Some(Utf8PathBuf::from("src/bin/other.rs")),
+            ),
+        ])
+    }
+
+    /// A function only one executable holds is evidence that executable ran,
+    /// and brings its crate root along with its ranges.
+    #[test]
+    fn executable_join_attaches_the_root_of_the_executable_that_ran() {
+        let names = ["child::main".to_string(), "lib::shared".to_string()];
+        let ranges = two_executables().join(&names);
+        assert_eq!(
+            ranges,
+            BTreeSet::from([
+                range("src/lib.rs", 1, 3),
+                range("src/main.rs", 3, 8),
+                HitRange::sentinel(Utf8PathBuf::from("src/main.rs")),
+            ]),
+        );
+    }
+
+    /// A library function in several executables' maps gets its ranges, but
+    /// says nothing about *which* executable ran, so no crate root comes with
+    /// it. Names in no map (dependency code) contribute nothing.
+    #[test]
+    fn executable_join_attaches_no_root_for_a_shared_function() {
+        let names = ["lib::shared".to_string(), "dep::helper".to_string()];
+        let ranges = two_executables().join(&names);
+        assert_eq!(ranges, BTreeSet::from([range("src/lib.rs", 1, 3)]));
     }
 }
