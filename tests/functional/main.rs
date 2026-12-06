@@ -67,15 +67,38 @@ pub(crate) fn cargo_affected(dir: &Path, args: &[&str]) -> Output {
 
 /// [`cargo_affected`] with extra environment variables — for scenarios that
 /// need to influence the build cargo-affected runs, e.g. via `RUSTFLAGS`.
+///
+/// The variables that pick the build's rustflags or target are cleared from
+/// the inherited environment first (see [`is_build_flag_var`]), so a scenario
+/// gets exactly the flags it sets. Cargo reads only the first rustflags source
+/// present, so an exported `RUSTFLAGS=-Dwarnings` would otherwise hide every
+/// scenario's `.cargo/config.toml` rustflags, and an exported
+/// `CARGO_ENCODED_RUSTFLAGS` would hide the `RUSTFLAGS` a scenario passes here.
 pub(crate) fn cargo_affected_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let bin = env!("CARGO_BIN_EXE_cargo-affected");
     let mut cmd = Command::new(bin);
     cmd.args(args).current_dir(dir);
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(is_build_flag_var) {
+            cmd.env_remove(&key);
+        }
+    }
     for (key, value) in env {
         cmd.env(key, value);
     }
     cmd.output()
         .unwrap_or_else(|e| panic!("failed to run cargo-affected: {e}"))
+}
+
+/// Whether `name` is an environment variable cargo reads to choose a build's
+/// rustflags or target: `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`,
+/// `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_TARGET`, or a
+/// `CARGO_TARGET_<triple>_RUSTFLAGS` (the env form of `target.<triple>.rustflags`).
+fn is_build_flag_var(name: &str) -> bool {
+    matches!(
+        name,
+        "CARGO_ENCODED_RUSTFLAGS" | "RUSTFLAGS" | "CARGO_BUILD_RUSTFLAGS" | "CARGO_BUILD_TARGET"
+    ) || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
 }
 
 /// Run a git command in `dir`, panicking on failure.
