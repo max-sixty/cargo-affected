@@ -346,7 +346,7 @@ fn run_reports_committed_uncovered_change_as_uncovered() {
 /// re-collected. `since_newest` diffs against the reachable sha closest to
 /// HEAD instead, which is empty here because the last collect was at HEAD.
 ///
-/// This is CLAUDE.md's "Manual testing" sequence verbatim, so it is the state
+/// This is AGENTS.md's "Manual testing" sequence verbatim, so it is the state
 /// an incremental user sits in between edits.
 #[test]
 fn run_after_diff_collect_reports_no_changes() {

@@ -5,7 +5,16 @@
 //! goal is to make selection self-explanatory at the artifact level: for
 //! cache hits, which file pulled which test in by which mechanism; for
 //! cache misses, which fingerprint component differs from the closest
-//! stored snapshot.
+//! stored snapshot. Field-level reference: `docs/report-json.md`.
+//!
+//! `--report-detail` picks the depth: `summary` (the default) keeps bounded
+//! per-file aggregates; `full` adds per-test reason vectors, which run to
+//! megabytes on a large suite.
+//!
+//! The same decision has a one-line rendering: [`summary_line`] builds the
+//! `cargo-affected: cache=…` line `run` and `status` print to stderr, and
+//! [`fingerprint_miss_clause`] formats the parenthetical in their separate
+//! fingerprint-miss message.
 //!
 //! # Output rules
 //!

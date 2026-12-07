@@ -61,7 +61,7 @@ fn sibling_collect_sha_status_uses_selection() {
     // path prints "no tests cover the changed lines and no new tests" and
     // neither forbidden string, so on its own the scenario would stay green
     // through a sibling sha that stopped anchoring the diff at all — silent
-    // under-selection, the failure mode `tests/CLAUDE.md` calls out as
+    // under-selection, the failure mode `tests/AGENTS.md` calls out as
     // undetectable downstream. Pin the two halves the name claims
     // positively: the cache stayed usable, and it produced a selection.
     assert!(
