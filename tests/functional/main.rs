@@ -183,6 +183,46 @@ pub(crate) fn git_head(dir: &Path) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
+/// Commit a new `src/extra.rs` module on top of HEAD and return the new sha.
+///
+/// The scenarios that need a collect_sha off HEAD's lineage collect at this
+/// commit, then reset back to its parent: the reset leaves it a sibling, and
+/// [`reset_and_prune`] makes it missing.
+pub(crate) fn commit_extra_module(dir: &Path) -> String {
+    std::fs::write(dir.join("src/extra.rs"), "pub fn extra() -> i32 { 1 }\n").unwrap();
+    let lib_path = dir.join("src/lib.rs");
+    let lib = std::fs::read_to_string(&lib_path).unwrap();
+    std::fs::write(&lib_path, format!("{lib}pub mod extra;\n")).unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "add extra module"]);
+    git_head(dir)
+}
+
+/// Reset HEAD to `to`, then delete `pruned`'s commit object from the repo.
+///
+/// The reset alone only orphans `pruned`: the reflog still holds it, so it
+/// stays reachable (the sibling case). Expiring the reflog and pruning is what
+/// deletes it — the "rebased and garbage-collected" shape of a missing
+/// collect_sha. Panics if the commit survives, since the scenario would then
+/// exercise the sibling path instead of the missing one.
+pub(crate) fn reset_and_prune(dir: &Path, to: &str, pruned: &str) {
+    git(dir, &["reset", "--hard", "-q", to]);
+    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
+    git(dir, &["gc", "--prune=now", "--quiet"]);
+    // `.output()` rather than `.status()`: the probe is expected to fail, and
+    // this keeps git's "Not a valid object name" off the test log.
+    let probe = Command::new("git")
+        .args(["cat-file", "-e", &format!("{pruned}^{{commit}}")])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        !probe.status.success(),
+        "{pruned} survived the prune, so this scenario would exercise the \
+         sibling path instead of the missing one"
+    );
+}
+
 /// Replace exactly `from` with `to` in a file. Panics if `from` is absent so
 /// a sample-project rename can't silently no-op.
 pub(crate) fn replace_in_file(path: &Path, from: &str, to: &str) {

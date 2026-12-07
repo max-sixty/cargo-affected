@@ -17,8 +17,8 @@
 //! from the repository.
 
 use crate::{
-    assert_no_staging_dirs, cargo_affected, combined_output, git, git_head,
-    init_git_with_initial_commit, replace_in_file, write_two_module_project,
+    assert_no_staging_dirs, cargo_affected, combined_output, commit_extra_module, git, git_head,
+    init_git_with_initial_commit, replace_in_file, reset_and_prune, write_two_module_project,
 };
 
 /// Distinct collect_shas that anchor `test_name`'s rows. Sorted for stable
@@ -451,25 +451,7 @@ fn run_unions_affected_and_stranded_when_sha_is_missing() {
         String::from_utf8_lossy(&diff.stderr),
     );
 
-    // Reset HEAD to sha0, then expire the reflog and gc so sha1's commit
-    // object is really gone — the reset alone orphans it but leaves it
-    // findable, which would make it reachable and this scenario a duplicate
-    // of the sibling test above.
-    git(dir, &["reset", "--hard", "-q", &sha0]);
-    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
-    git(dir, &["gc", "--prune=now", "--quiet"]);
-    assert!(
-        // `.output()` rather than `.status()`: the probe is expected to fail,
-        // and this keeps git's "Not a valid object name" off the test log.
-        !std::process::Command::new("git")
-            .args(["cat-file", "-e", &format!("{sha1}^{{commit}}")])
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "sha1 {sha1} should be pruned out of the object database",
-    );
+    reset_and_prune(dir, &sha0, &sha1);
 
     // Modify b.rs so there's a real diff against sha0. Selection should pick
     // test_fb (overlap at sha0) AND test_fa (anchored only at the missing
@@ -532,12 +514,7 @@ fn diff_collect_succeeds_when_sha_is_sibling() {
 
     // Add a commit, collect at it, then reset back. The recorded collect_sha
     // is a sibling (present in the repo, not an ancestor of HEAD).
-    std::fs::write(dir.join("src/extra.rs"), "pub fn extra() -> i32 { 1 }\n").unwrap();
-    let lib_path = dir.join("src/lib.rs");
-    let lib = std::fs::read_to_string(&lib_path).unwrap();
-    std::fs::write(&lib_path, format!("{lib}pub mod extra;\n")).unwrap();
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", "add extra module"]);
+    commit_extra_module(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
     assert!(
@@ -863,23 +840,7 @@ fn diff_collect_errors_when_every_sha_is_missing() {
         String::from_utf8_lossy(&collect.stderr),
     );
 
-    // Same prune as `run_unions_affected_and_stranded_when_sha_is_missing`:
-    // the reset alone leaves the commit findable through the reflog, which
-    // is the sibling case, not this one.
-    git(dir, &["reset", "--hard", "-q", &init_sha]);
-    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
-    git(dir, &["gc", "--prune=now", "--quiet"]);
-    assert!(
-        !std::process::Command::new("git")
-            .args(["cat-file", "-e", &format!("{collect_commit}^{{commit}}")])
-            .current_dir(dir)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "collect_sha {collect_commit} survived the prune, so this scenario \
-         would exercise the sibling path instead of the missing one",
-    );
+    reset_and_prune(dir, &init_sha, &collect_commit);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
     let combined = combined_output(&diff);

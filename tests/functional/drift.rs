@@ -6,8 +6,8 @@
 //! "would run all tests" path.
 
 use crate::{
-    cargo_affected, combined_output, git, git_head, init_git_with_initial_commit,
-    write_two_module_project,
+    cargo_affected, combined_output, commit_extra_module, git, git_head,
+    init_git_with_initial_commit, reset_and_prune, write_two_module_project,
 };
 
 #[test]
@@ -22,13 +22,7 @@ fn sibling_collect_sha_status_uses_selection() {
     // something to reset back from. After collect, we'll reset HEAD back to
     // the initial commit — the second commit's sha (where collect ran)
     // becomes a sibling: still in the repo, not an ancestor of HEAD.
-    std::fs::write(dir.join("src/extra.rs"), "pub fn extra() -> i32 { 1 }\n").unwrap();
-    let lib_path = dir.join("src/lib.rs");
-    let lib = std::fs::read_to_string(&lib_path).unwrap();
-    std::fs::write(&lib_path, format!("{lib}pub mod extra;\n")).unwrap();
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", "add extra module"]);
-    let collect_commit = git_head(dir);
+    let collect_commit = commit_extra_module(dir);
     assert_ne!(init_sha, collect_commit);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
@@ -91,13 +85,7 @@ fn missing_collect_sha_status_widens_to_all_tests() {
     init_git_with_initial_commit(dir);
     let init_sha = git_head(dir);
 
-    std::fs::write(dir.join("src/extra.rs"), "pub fn extra() -> i32 { 1 }\n").unwrap();
-    let lib_path = dir.join("src/lib.rs");
-    let lib = std::fs::read_to_string(&lib_path).unwrap();
-    std::fs::write(&lib_path, format!("{lib}pub mod extra;\n")).unwrap();
-    git(dir, &["add", "."]);
-    git(dir, &["commit", "-q", "-m", "add extra module"]);
-    let collect_commit = git_head(dir);
+    let collect_commit = commit_extra_module(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
     assert!(
@@ -106,24 +94,7 @@ fn missing_collect_sha_status_widens_to_all_tests() {
         String::from_utf8_lossy(&collect.stderr)
     );
 
-    // Resetting alone only orphans the commit — the reflog still holds it, so
-    // `git cat-file -e` succeeds and `relation_to_head` reports Reachable (the
-    // sibling case above). Expiring the reflog and pruning is what actually
-    // deletes the object, which is the "rebased and garbage-collected" shape
-    // the missing branch is written for.
-    git(dir, &["reset", "--hard", "-q", &init_sha]);
-    git(dir, &["reflog", "expire", "--expire=now", "--all"]);
-    git(dir, &["gc", "--prune=now", "--quiet"]);
-    let gone = std::process::Command::new("git")
-        .args(["cat-file", "-e", &format!("{collect_commit}^{{commit}}")])
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        !gone.status.success(),
-        "collect_sha {collect_commit} survived the prune, so this scenario \
-         would exercise the sibling path instead of the missing one"
-    );
+    reset_and_prune(dir, &init_sha, &collect_commit);
 
     let status = cargo_affected(dir, &["affected", "status"]);
     assert!(
