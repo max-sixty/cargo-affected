@@ -14,9 +14,9 @@
 //! `--cfg` — and its coverage rows exist only if instrumentation reached the
 //! same build.
 
-use crate::{cargo_affected_with_env, combined_output, init_git_with_initial_commit};
-
-const SENTINEL_END: i64 = i64::MAX;
+use crate::{
+    cargo_affected_with_env, combined_output, function_range_rows, init_git_with_initial_commit,
+};
 
 fn encoded(args: &[&str]) -> String {
     args.join("\x1f")
@@ -73,17 +73,8 @@ fn encoded_rustflags_are_honored_and_fingerprinted() {
     );
 
     // The gated test ran under instrumentation: a real function range for it.
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM test_regions \
-             WHERE test_name LIKE '%answer_is_42%' AND line_end != ?1",
-            [SENTINEL_END],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert!(
-        rows > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42; collect output:\n{}",
         combined_output(&collect)
     );

@@ -16,14 +16,10 @@
 //! `write_function_maps` (on an empty `build_function_map` result) and
 //! `hit_ranges` each refuse their own half of that at runtime; this scenario
 //! is the end-to-end check that real ranges come out the far end.
-//!
-//! Definition of `CRATE_ROOT_SENTINEL_END` lives in `src/coverage.rs`. It's
-//! `pub(crate)` — and `cargo-affected` ships only a `[[bin]]` target with no
-//! library anyway — so we hard-code `i64::MAX` here.
 
-use crate::{cargo_affected, init_git_with_initial_commit, write_two_module_project};
-
-const CRATE_ROOT_SENTINEL_END: i64 = i64::MAX;
+use crate::{
+    cargo_affected, function_range_rows, init_git_with_initial_commit, write_two_module_project,
+};
 
 #[test]
 fn collect_writes_non_sentinel_function_ranges() {
@@ -40,17 +36,8 @@ fn collect_writes_non_sentinel_function_ranges() {
         String::from_utf8_lossy(&collect.stdout)
     );
 
-    let db_path = dir.join("target/affected/coverage.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let non_sentinel_rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM test_regions WHERE line_end != ?1",
-            [CRATE_ROOT_SENTINEL_END],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert!(
-        non_sentinel_rows > 0,
+        function_range_rows(dir, "") > 0,
         "expected at least one test_regions row with line_end != \
          CRATE_ROOT_SENTINEL_END (i64::MAX); a sentinel-only DB means the \
          function ranges were lost between llvm-cov and the DB — likely a \
