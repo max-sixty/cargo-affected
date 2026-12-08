@@ -223,6 +223,28 @@ pub(crate) fn reset_and_prune(dir: &Path, to: &str, pruned: &str) {
     );
 }
 
+/// `line_end` of a crate-root sentinel row: `CRATE_ROOT_SENTINEL_END` in
+/// `src/coverage.rs`, hard-coded because that constant is `pub(crate)` in a
+/// bin-only crate.
+const CRATE_ROOT_SENTINEL_END: i64 = i64::MAX;
+
+/// Count the `test_regions` rows that are real function ranges rather than
+/// crate-root sentinels, for tests whose name contains `test` (`""` counts
+/// every test).
+///
+/// A sentinel covers a crate root whether or not the test executed anything,
+/// so only a non-sentinel row shows that instrumented code actually ran.
+pub(crate) fn function_range_rows(dir: &Path, test: &str) -> i64 {
+    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
+    conn.query_row(
+        "SELECT COUNT(*) FROM test_regions \
+         WHERE test_name LIKE ?1 AND line_end != ?2",
+        rusqlite::params![format!("%{test}%"), CRATE_ROOT_SENTINEL_END],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
 /// Replace exactly `from` with `to` in a file. Panics if `from` is absent so
 /// a sample-project rename can't silently no-op.
 pub(crate) fn replace_in_file(path: &Path, from: &str, to: &str) {

@@ -263,16 +263,26 @@ fn config_rule_inert_when_no_glob_matches() {
     );
 }
 
-/// Same golden-file shape, but with two tests the rule's filterset does *not*
-/// name — the shape that catches a rule resolving to the whole project.
-fn write_multi_test_golden_project(dir: &Path) {
+/// Crate whose `tests/golden.rs` holds `golden_matches` — comparing the
+/// `GREETING` const to `golden.txt` — followed by `extra_tests`, plus each
+/// `(stem, source)` in `targets` as a further integration target. The rule
+/// scenarios below vary only those: tests a rule's filterset does *not* name,
+/// an `#[ignore]`d test, or a second target a `--test` flag can scope to.
+fn write_const_golden_project(
+    dir: &Path,
+    package: &str,
+    extra_tests: &str,
+    targets: &[(&str, &str)],
+) {
     std::fs::write(
         dir.join("Cargo.toml"),
-        r#"[package]
-name = "config-rule-multi-sample"
+        format!(
+            r#"[package]
+name = "{package}"
 version = "0.1.0"
 edition = "2021"
-"#,
+"#
+        ),
     )
     .unwrap();
     std::fs::write(dir.join(".gitignore"), "/target\n/Cargo.lock\n").unwrap();
@@ -288,17 +298,30 @@ edition = "2021"
 
     let tests = dir.join("tests");
     std::fs::create_dir_all(&tests).unwrap();
+    let krate = package.replace('-', "_");
     std::fs::write(
         tests.join("golden.rs"),
-        r#"#[test]
-fn golden_matches() {
+        format!(
+            r#"#[test]
+fn golden_matches() {{
     let expected = std::fs::read_to_string(
         concat!(env!("CARGO_MANIFEST_DIR"), "/golden.txt"),
     )
     .unwrap();
-    assert_eq!(config_rule_multi_sample::GREETING, expected.trim());
+    assert_eq!({krate}::GREETING, expected.trim());
+}}
+{extra_tests}"#
+        ),
+    )
+    .unwrap();
+    for (stem, source) in targets {
+        std::fs::write(tests.join(format!("{stem}.rs")), source).unwrap();
+    }
 }
 
+/// Two tests the rule's filterset does not name — the shape that catches a
+/// rule resolving to the whole project.
+const UNRELATED_TESTS: &str = r#"
 #[test]
 fn unrelated_one() {
     assert_eq!(2 + 2, 4);
@@ -308,10 +331,7 @@ fn unrelated_one() {
 fn unrelated_two() {
     assert_eq!(3 * 3, 9);
 }
-"#,
-    )
-    .unwrap();
-}
+"#;
 
 /// A rule resolves to the tests its filterset *matches*, not to every test in
 /// the project.
@@ -325,7 +345,7 @@ fn unrelated_two() {
 fn config_rule_selects_only_the_tests_its_filterset_matches() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_multi_test_golden_project(dir);
+    write_const_golden_project(dir, "config-rule-only-matches-sample", UNRELATED_TESTS, &[]);
     add_affected_rule(dir, "\"golden.txt\"", "test(=golden_matches)");
     init_git_with_initial_commit(dir);
 
@@ -370,7 +390,12 @@ fn config_rule_selects_only_the_tests_its_filterset_matches() {
 fn config_rule_ignores_the_callers_filterset() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_multi_test_golden_project(dir);
+    write_const_golden_project(
+        dir,
+        "config-rule-caller-filterset-sample",
+        UNRELATED_TESTS,
+        &[],
+    );
     add_affected_rule(dir, "\"golden.txt\"", "test(=golden_matches)");
     init_git_with_initial_commit(dir);
 
@@ -419,7 +444,12 @@ fn config_rule_ignores_the_callers_filterset() {
 fn config_rule_does_not_warn_when_the_caller_filters_its_test_out() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_multi_test_golden_project(dir);
+    write_const_golden_project(
+        dir,
+        "config-rule-caller-positional-sample",
+        UNRELATED_TESTS,
+        &[],
+    );
     add_affected_rule(dir, "\"golden.txt\"", "test(=golden_matches)");
     init_git_with_initial_commit(dir);
 
@@ -451,51 +481,6 @@ fn config_rule_does_not_warn_when_the_caller_filters_its_test_out() {
     );
 }
 
-/// Crate shaped like [`write_multi_test_golden_project`] but carrying an
-/// `#[ignore]`d test, which is what makes the filterset warning's keying
-/// observable.
-fn write_ignored_test_golden_project(dir: &Path) {
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        r#"[package]
-name = "config-rule-ignored-sample"
-version = "0.1.0"
-edition = "2021"
-"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join(".gitignore"), "/target\n/Cargo.lock\n").unwrap();
-
-    let src = dir.join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        src.join("lib.rs"),
-        "pub const GREETING: &str = \"hello\";\n",
-    )
-    .unwrap();
-    std::fs::write(dir.join("golden.txt"), "hello\n").unwrap();
-
-    let tests = dir.join("tests");
-    std::fs::create_dir_all(&tests).unwrap();
-    std::fs::write(
-        tests.join("golden.rs"),
-        r#"#[test]
-fn golden_matches() {
-    let expected = std::fs::read_to_string(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/golden.txt"),
-    )
-    .unwrap();
-    assert_eq!(config_rule_ignored_sample::GREETING, expected.trim());
-}
-
-#[test]
-#[ignore]
-fn ignored_one() {}
-"#,
-    )
-    .unwrap();
-}
-
 /// A filterset that matches nothing must warn even when some other filter
 /// rejected a test first.
 ///
@@ -512,7 +497,12 @@ fn ignored_one() {}
 fn config_rule_warns_for_a_filterset_that_matches_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_ignored_test_golden_project(dir);
+    write_const_golden_project(
+        dir,
+        "config-rule-ignored-sample",
+        "\n#[test]\n#[ignore]\nfn ignored_one() {}\n",
+        &[],
+    );
     add_affected_rule(dir, "\"golden.txt\"", "test(=no_such_test)");
     init_git_with_initial_commit(dir);
 
@@ -546,7 +536,12 @@ fn config_rule_warns_for_a_filterset_that_matches_nothing() {
 fn config_rule_resolves_under_a_libtest_passthrough() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_multi_test_golden_project(dir);
+    write_const_golden_project(
+        dir,
+        "config-rule-libtest-passthrough-sample",
+        UNRELATED_TESTS,
+        &[],
+    );
     add_affected_rule(dir, "\"golden.txt\"", "test(=golden_matches)");
     init_git_with_initial_commit(dir);
 
@@ -581,56 +576,6 @@ fn config_rule_resolves_under_a_libtest_passthrough() {
     );
 }
 
-/// Crate shaped like [`write_multi_test_golden_project`] but splitting its
-/// tests across two integration targets, so a cargo target flag (`--test
-/// <name>`) can scope the listing without naming any test.
-fn write_two_target_golden_project(dir: &Path) {
-    std::fs::write(
-        dir.join("Cargo.toml"),
-        r#"[package]
-name = "config-rule-scoped-sample"
-version = "0.1.0"
-edition = "2021"
-"#,
-    )
-    .unwrap();
-    std::fs::write(dir.join(".gitignore"), "/target\n/Cargo.lock\n").unwrap();
-
-    let src = dir.join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(
-        src.join("lib.rs"),
-        "pub const GREETING: &str = \"hello\";\n",
-    )
-    .unwrap();
-    std::fs::write(dir.join("golden.txt"), "hello\n").unwrap();
-
-    let tests = dir.join("tests");
-    std::fs::create_dir_all(&tests).unwrap();
-    std::fs::write(
-        tests.join("golden.rs"),
-        r#"#[test]
-fn golden_matches() {
-    let expected = std::fs::read_to_string(
-        concat!(env!("CARGO_MANIFEST_DIR"), "/golden.txt"),
-    )
-    .unwrap();
-    assert_eq!(config_rule_scoped_sample::GREETING, expected.trim());
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        tests.join("other.rs"),
-        r#"#[test]
-fn other_test() {
-    assert_eq!(2 + 2, 4);
-}
-"#,
-    )
-    .unwrap();
-}
-
 /// A caller's *build* scoping must not make the rule report itself broken.
 ///
 /// The "filterset matched no tests" warning diagnoses a typo, and that
@@ -645,7 +590,15 @@ fn other_test() {
 fn config_rule_does_not_warn_when_the_caller_scopes_the_build() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    write_two_target_golden_project(dir);
+    write_const_golden_project(
+        dir,
+        "config-rule-scoped-sample",
+        "",
+        &[(
+            "other",
+            "#[test]\nfn other_test() {\n    assert_eq!(2 + 2, 4);\n}\n",
+        )],
+    );
     add_affected_rule(dir, "\"golden.txt\"", "test(=golden_matches)");
     init_git_with_initial_commit(dir);
 

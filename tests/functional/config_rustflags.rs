@@ -25,13 +25,14 @@
 //! `CARGO_BUILD_RUSTFLAGS` is the one environment source cargo merges with
 //! the config file instead of replacing it, so collect must keep both sets.
 
+use std::path::Path;
+
 use crate::{
-    cargo_affected, cargo_affected_with_env, combined_output, init_git_with_initial_commit,
+    cargo_affected, cargo_affected_with_env, combined_output, function_range_rows,
+    init_git_with_initial_commit,
 };
 
-const SENTINEL_END: i64 = i64::MAX;
-
-fn write_project(dir: &std::path::Path, package: &str, cargo_config: &str) {
+fn write_project(dir: &Path, package: &str, cargo_config: &str) {
     std::fs::write(
         dir.join("Cargo.toml"),
         format!(
@@ -79,6 +80,20 @@ mod env_tests {
     .unwrap();
 }
 
+/// `status` on the unchanged tree, run with the same `env` as collect, must
+/// hit the cache and report no test as new: it builds with the config flags
+/// too, so every test collect instrumented is already known.
+fn assert_status_hits_cache(dir: &Path, env: &[(&str, &str)]) {
+    let status = cargo_affected_with_env(dir, &["affected", "status"], env);
+    let out = combined_output(&status);
+    assert!(status.status.success(), "status failed:\n{out}");
+    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
+    assert!(
+        !out.contains("(new)"),
+        "no test should be reported as new after collect:\n{out}"
+    );
+}
+
 fn assert_config_flags_reach_collect(package: &str, cargo_config: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -92,31 +107,13 @@ fn assert_config_flags_reach_collect(package: &str, cargo_config: &str) {
         combined_output(&collect)
     );
 
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM test_regions \
-             WHERE test_name LIKE '%answer_is_42%' AND line_end != ?1",
-            [SENTINEL_END],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert!(
-        rows > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42; collect output:\n{}",
         combined_output(&collect)
     );
 
-    // `status` builds with the config flags too, so the collected test is
-    // known rather than "new" on an unchanged tree.
-    let status = cargo_affected(dir, &["affected", "status"]);
-    let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
-    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
-    assert!(
-        !out.contains("(new)"),
-        "answer_is_42 should not be reported as new after collect:\n{out}"
-    );
+    assert_status_hits_cache(dir, &[]);
 }
 
 #[test]
@@ -190,39 +187,12 @@ fn env_rustflags_override_included_config_rustflags() {
     let out = combined_output(&collect);
     assert!(collect.status.success(), "collect failed:\n{out}");
 
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM test_regions \
-             WHERE test_name LIKE '%answer_is_42%' AND line_end != ?1",
-            [SENTINEL_END],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert!(
-        rows > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 
-    let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
-    let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
-    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
-    assert!(
-        !out.contains("(new)"),
-        "answer_is_42 should not be reported as new after collect:\n{out}"
-    );
-}
-
-fn coverage_rows(dir: &std::path::Path, test: &str) -> i64 {
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    conn.query_row(
-        "SELECT COUNT(*) FROM test_regions \
-         WHERE test_name LIKE ?1 AND line_end != ?2",
-        rusqlite::params![format!("%{test}%"), SENTINEL_END],
-        |r| r.get(0),
-    )
-    .unwrap()
+    assert_status_hits_cache(dir, &env);
 }
 
 #[test]
@@ -246,19 +216,12 @@ fn build_rustflags_env_merges_with_config_rustflags() {
     assert!(collect.status.success(), "collect failed:\n{out}");
     for test in ["answer_is_42", "answer_from_env_cfg"] {
         assert!(
-            coverage_rows(dir, test) > 0,
+            function_range_rows(dir, test) > 0,
             "expected per-test coverage rows for {test}:\n{out}"
         );
     }
 
-    let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
-    let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
-    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
-    assert!(
-        !out.contains("(new)"),
-        "no test should be reported as new after collect:\n{out}"
-    );
+    assert_status_hits_cache(dir, &env);
 }
 
 #[test]
@@ -293,7 +256,7 @@ fn included_build_target_is_fine_when_env_sets_the_target() {
     let out = combined_output(&collect);
     assert!(collect.status.success(), "collect failed:\n{out}");
     assert!(
-        coverage_rows(dir, "answer_is_42") > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 }
@@ -319,23 +282,16 @@ fn target_tier_rustflags_win_over_merged_build_rustflags() {
     let out = combined_output(&collect);
     assert!(collect.status.success(), "collect failed:\n{out}");
     assert!(
-        coverage_rows(dir, "answer_is_42") > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
     assert_eq!(
-        coverage_rows(dir, "answer_from_env_cfg"),
+        function_range_rows(dir, "answer_from_env_cfg"),
         0,
         "CARGO_BUILD_RUSTFLAGS must not reach a build the target tier decides:\n{out}"
     );
 
-    let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
-    let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
-    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
-    assert!(
-        !out.contains("(new)"),
-        "no test should be reported as new after collect:\n{out}"
-    );
+    assert_status_hits_cache(dir, &env);
 }
 
 #[test]
@@ -363,7 +319,7 @@ fn included_rustflags_for_an_unused_target_dont_block_native_collect() {
     let out = combined_output(&collect);
     assert!(collect.status.success(), "collect failed:\n{out}");
     assert!(
-        coverage_rows(dir, "answer_is_42") > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 }
@@ -393,16 +349,9 @@ fn included_build_rustflags_dont_block_collect_when_a_target_tier_wins() {
     let out = combined_output(&collect);
     assert!(collect.status.success(), "collect failed:\n{out}");
     assert!(
-        coverage_rows(dir, "answer_is_42") > 0,
+        function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
     );
 
-    let status = cargo_affected(dir, &["affected", "status"]);
-    let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
-    assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
-    assert!(
-        !out.contains("(new)"),
-        "answer_is_42 should not be reported as new after collect:\n{out}"
-    );
+    assert_status_hits_cache(dir, &[]);
 }
