@@ -29,8 +29,10 @@ Helpers in `main.rs`: `cargo_affected`, `cargo_affected_with_env` (for scenarios
 that need to influence the build, e.g. `RUSTFLAGS`), `git`, `git_head`,
 `combined_output`, `replace_in_file`, `init_git_with_initial_commit`,
 `write_two_module_project`, `commit_extra_module` and `reset_and_prune` (a
-collect_sha off HEAD's lineage: sibling, then missing), `assert_no_staging_dirs` (no `profraw-*`,
-`results-*` or `function-maps-*` dir survives under `target/affected/`).
+collect_sha off HEAD's lineage: sibling, then missing), `function_range_rows`
+(stored rows that are real function ranges, not crate-root sentinels) and
+`assert_no_staging_dirs` (no `profraw-*`, `results-*` or `function-maps-*` dir
+survives under `target/affected/`).
 Scenario-specific project shapes stay private to the scenario file that needs
 them.
 
