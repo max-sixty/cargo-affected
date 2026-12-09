@@ -17,24 +17,14 @@
 //! from the repository.
 
 use crate::{
-    assert_no_staging_dirs, cargo_affected, combined_output, commit_extra_module, git, git_head,
-    init_git_with_initial_commit, replace_in_file, reset_and_prune, write_two_module_project,
+    assert_no_staging_dirs, cargo_affected, combined_output, commit_extra_module, distinct_stored,
+    git, git_head, init_git_with_initial_commit, replace_in_file, reset_and_prune,
+    write_two_module_project,
 };
 
-/// Distinct collect_shas that anchor `test_name`'s rows. Sorted for stable
-/// assertion errors.
-fn shas_for_test(db_path: &std::path::Path, test_name: &str) -> Vec<String> {
-    let conn = rusqlite::Connection::open(db_path).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT collect_sha FROM test_regions WHERE test_name = ?1")
-        .unwrap();
-    let mut shas: Vec<String> = stmt
-        .query_map([test_name], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    shas.sort();
-    shas
+/// Distinct collect_shas that anchor `test_name`'s rows, sorted.
+fn shas_for_test(dir: &std::path::Path, test_name: &str) -> Vec<String> {
+    distinct_stored(dir, "collect_sha", Some(test_name))
 }
 
 #[test]
@@ -79,19 +69,18 @@ fn diff_collect_re_anchors_only_affected_tests() {
     // at initial_sha. Two distinct shas coexist in test_regions — the whole
     // point of `--diff`. Test names in `test_regions` are the full nextest
     // paths (`<module>::tests::<fn>`), not the leaf identifiers.
-    let db_path = dir.join("target/affected/coverage.db");
     assert_eq!(
-        shas_for_test(&db_path, "math::tests::test_add"),
+        shas_for_test(dir, "math::tests::test_add"),
         vec![edited_sha.clone()],
         "test_add should be re-anchored at the new HEAD",
     );
     assert_eq!(
-        shas_for_test(&db_path, "math::tests::test_multiply"),
+        shas_for_test(dir, "math::tests::test_multiply"),
         vec![initial_sha.clone()],
         "test_multiply unchanged → rows stay at initial_sha",
     );
     assert_eq!(
-        shas_for_test(&db_path, "strings::tests::test_greet"),
+        shas_for_test(dir, "strings::tests::test_greet"),
         vec![initial_sha.clone()],
         "test_greet (strings.rs untouched) should stay at initial_sha",
     );
@@ -194,34 +183,24 @@ fn diff_collect_accumulates_distinct_shas_across_rounds() {
         "round2 should rerun exactly test_fb, got:\n{combined2}"
     );
 
-    let db_path = dir.join("target/affected/coverage.db");
     assert_eq!(
-        shas_for_test(&db_path, "a::tests::test_fa"),
+        shas_for_test(dir, "a::tests::test_fa"),
         vec![sha1.clone()],
         "test_fa: round1 rerun → anchored at sha1",
     );
     assert_eq!(
-        shas_for_test(&db_path, "b::tests::test_fb"),
+        shas_for_test(dir, "b::tests::test_fb"),
         vec![sha2.clone()],
         "test_fb: round2 rerun → anchored at sha2",
     );
     assert_eq!(
-        shas_for_test(&db_path, "c::tests::test_fc"),
+        shas_for_test(dir, "c::tests::test_fc"),
         vec![sha0.clone()],
         "test_fc: never touched → still anchored at sha0",
     );
 
     // Three distinct shas coexist — the schema's raison d'être for `--diff`.
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT collect_sha FROM test_regions")
-        .unwrap();
-    let mut all_shas: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    all_shas.sort();
+    let all_shas = distinct_stored(dir, "collect_sha", None);
     let mut expected = vec![sha0, sha1, sha2];
     expected.sort();
     assert_eq!(
@@ -583,15 +562,7 @@ fn diff_collect_prunes_deleted_tests() {
     );
 
     // DB invariant: test_multiply's rows are gone; the survivors stay.
-    let db_path = dir.join("target/affected/coverage.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let surviving: Vec<String> = conn
-        .prepare("SELECT DISTINCT test_name FROM test_regions")
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let surviving = distinct_stored(dir, "test_name", None);
     assert!(
         !surviving.iter().any(|t| t == "math::tests::test_multiply"),
         "test_multiply rows should be pruned, got: {surviving:?}",
@@ -652,15 +623,7 @@ fn diff_collect_keeps_ignored_test_rows() {
     );
 
     // DB invariant: test_multiply's rows survive the prune.
-    let db_path = dir.join("target/affected/coverage.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let surviving: Vec<String> = conn
-        .prepare("SELECT DISTINCT test_name FROM test_regions")
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let surviving = distinct_stored(dir, "test_name", None);
     assert!(
         surviving.iter().any(|t| t == "math::tests::test_multiply"),
         "ignored test_multiply's rows should remain, got: {surviving:?}",
@@ -733,15 +696,7 @@ fn diff_collect_all_phantom_selection_prunes_cleanly() {
     );
 
     // DB invariant: both math tests pruned, only test_greet remains.
-    let db_path = dir.join("target/affected/coverage.db");
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let surviving: Vec<String> = conn
-        .prepare("SELECT DISTINCT test_name FROM test_regions")
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let surviving = distinct_stored(dir, "test_name", None);
     assert_eq!(
         surviving,
         vec!["strings::tests::test_greet".to_string()],

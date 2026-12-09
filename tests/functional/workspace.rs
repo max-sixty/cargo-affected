@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use crate::{cargo_affected, git, init_git_with_initial_commit, replace_in_file};
+use crate::{cargo_affected, distinct_stored, git, init_git_with_initial_commit, replace_in_file};
 
 fn write_workspace(dir: &Path, ws_name: &str) {
     // Virtual workspace: root has only [workspace], no [package]. Two members.
@@ -159,16 +159,7 @@ fn workspace_collect_finds_all_tests_across_targets() {
         db_path.exists(),
         "DB should live at workspace root (target/affected/coverage.db)"
     );
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let test_names: Vec<String> = {
-        let mut stmt = conn
-            .prepare("SELECT DISTINCT test_name FROM test_regions")
-            .unwrap();
-        stmt.query_map([], |r| r.get(0))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect()
-    };
+    let test_names = distinct_stored(dir, "test_name", None);
     for expected in [
         "test_math_add",
         "test_math_integration",

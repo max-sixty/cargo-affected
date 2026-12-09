@@ -19,7 +19,8 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::{
-    cargo_affected_with_env, combined_output, git, init_git_with_initial_commit, replace_in_file,
+    cargo_affected_with_env, combined_output, distinct_stored, git, init_git_with_initial_commit,
+    replace_in_file,
 };
 
 /// Two-member virtual workspace, both with `tests/builds.rs` containing a
@@ -70,16 +71,7 @@ fn cargo_affected_stripped(dir: &Path, args: &[&str]) -> Output {
 /// each ship one, so anything other than two means the shim merged or dropped
 /// a target.
 fn builds_binary_ids(dir: &Path) -> Vec<String> {
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT binary_id FROM test_regions WHERE test_name = 'builds'")
-        .unwrap();
-    let ids = stmt
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
-    ids
+    distinct_stored(dir, "binary_id", Some("builds"))
 }
 
 #[test]

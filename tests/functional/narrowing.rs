@@ -5,7 +5,8 @@
 //! than a file-level cache.
 
 use crate::{
-    cargo_affected, git, init_git_with_initial_commit, replace_in_file, write_two_module_project,
+    cargo_affected, distinct_stored, git, init_git_with_initial_commit, replace_in_file,
+    write_two_module_project,
 };
 
 #[test]
@@ -41,13 +42,7 @@ fn function_body_edit_selects_only_that_test() {
         )
         .unwrap();
     assert_eq!(test_count, 3, "expected 3 tests in DB");
-    let stored_shas: Vec<String> = conn
-        .prepare("SELECT DISTINCT collect_sha FROM test_regions")
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let stored_shas = distinct_stored(dir, "collect_sha", None);
     assert_eq!(
         stored_shas.len(),
         1,
@@ -112,14 +107,7 @@ fn collect_keeps_tests_whose_names_sanitize_identically() {
         "collect failed: {}",
         crate::combined_output(&collect)
     );
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let names: Vec<String> = conn
-        .prepare("SELECT DISTINCT test_name FROM test_regions ORDER BY test_name")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
+    let names = distinct_stored(dir, "test_name", None);
     for name in ["a::b", "a__b", "café", "cafè"] {
         assert!(
             names.iter().any(|stored| stored == name),

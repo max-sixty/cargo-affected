@@ -245,6 +245,23 @@ pub(crate) fn function_range_rows(dir: &Path, test: &str) -> i64 {
     .unwrap()
 }
 
+/// Distinct values of `column` across the stored `test_regions` rows, sorted —
+/// restricted to the rows of the test named exactly `test`, if given. Answers
+/// "which tests / collect_shas / binary_ids does the database hold?".
+pub(crate) fn distinct_stored(dir: &Path, column: &str, test: Option<&str>) -> Vec<String> {
+    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT DISTINCT {column} FROM test_regions \
+             WHERE ?1 IS NULL OR test_name = ?1 ORDER BY {column}"
+        ))
+        .unwrap();
+    stmt.query_map([test], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
 /// Replace exactly `from` with `to` in a file. Panics if `from` is absent so
 /// a sample-project rename can't silently no-op.
 pub(crate) fn replace_in_file(path: &Path, from: &str, to: &str) {
