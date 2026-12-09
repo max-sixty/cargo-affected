@@ -17,7 +17,9 @@
 use std::path::Path;
 use std::process::Output;
 
-use crate::{cargo_affected_with_env, combined_output, init_git_with_initial_commit};
+use crate::{
+    cargo_affected_with_env, combined_output, distinct_stored, init_git_with_initial_commit,
+};
 
 /// Single-crate project with a `[lib]` and `[[bin]]` whose target names
 /// (`wt_perf` and `wt-perf`) both normalize to `wt_perf` after cargo's
@@ -96,15 +98,7 @@ fn cargo_affected_stripped(dir: &Path, args: &[&str]) -> Output {
 /// merged or dropped target loses one of the two; `when` names which collect
 /// the check follows so a failure points at the right one.
 fn assert_both_binary_ids(dir: &Path, when: &str) {
-    let conn = rusqlite::Connection::open(dir.join("target/affected/coverage.db")).unwrap();
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT binary_id FROM test_regions")
-        .unwrap();
-    let ids: Vec<String> = stmt
-        .query_map([], |r| r.get(0))
-        .unwrap()
-        .map(|r| r.unwrap())
-        .collect();
+    let ids = distinct_stored(dir, "binary_id", None);
     assert!(
         ids.iter().any(|id| id == "wt_perf_collide"),
         "expected lib binary_id {when}, got {ids:?}",
