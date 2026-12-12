@@ -187,14 +187,9 @@ pub(crate) fn collect(
             .with_context(|| format!("failed to create {}", dir.display()))?;
     }
 
-    // Per-target sentinel set keyed by nextest's `binary_id`. Each test's
-    // sentinel ranges cover its own crate root, its package's lib (if it's
-    // not the lib itself), and the libs of any workspace packages it
-    // transitively depends on. See `crate_root_sentinels_by_binary_id` for
-    // the reasoning.
-    let crate_root_sentinels = project.crate_root_sentinels_by_binary_id(&git_prefix)?;
+    let roots = project.crate_roots(&git_prefix);
     if verbose {
-        for (binary_id, paths) in &crate_root_sentinels {
+        for (binary_id, paths) in &roots.tests {
             eprintln!(
                 "crate-root sentinels for {binary_id}: {}",
                 paths
@@ -205,13 +200,6 @@ pub(crate) fn collect(
             );
         }
     }
-    let crate_root_ranges_by_binary_id: BTreeMap<String, BTreeSet<HitRange>> = crate_root_sentinels
-        .into_iter()
-        .map(|(binary_id, paths)| {
-            let ranges = paths.into_iter().map(HitRange::sentinel).collect();
-            (binary_id, ranges)
-        })
-        .collect();
 
     let rustflags = coverage_rustflags(
         resolve_user_rustflags(project_root, nextest_args)?,
@@ -383,7 +371,7 @@ pub(crate) fn collect(
         );
         Some(executable_maps(
             &listing.executables,
-            &project.bin_crate_roots(&git_prefix),
+            &roots.executables,
             &function_maps_dir,
             &llvm_profdata,
             &llvm_cov,
@@ -408,12 +396,11 @@ pub(crate) fn collect(
                     ranges.extend(executables.join(&unattributed));
                 }
                 let test_id = TestId::new(result.binary_id, result.test_name);
-                let Some(pkg_ranges) = crate_root_ranges_by_binary_id.get(&test_id.binary_id)
-                else {
+                let Some(paths) = roots.tests.get(&test_id.binary_id) else {
                     unknown_binaries.insert(test_id.binary_id);
                     continue;
                 };
-                ranges.extend(pkg_ranges.iter().cloned());
+                ranges.extend(paths.iter().cloned().map(HitRange::sentinel));
                 mappings.push((test_id, ranges));
             }
             TestOutcome::Skipped { reason } => {

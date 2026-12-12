@@ -180,182 +180,114 @@ pub(crate) fn git_prefix(project_root: &Path) -> Result<PathBuf> {
     Ok(Path::new(prefix.trim_end()).components().collect())
 }
 
-impl ProjectRoot {
-    /// Build the per-target sentinel map: `binary_id → {crate_root paths}`.
-    ///
-    /// Each test's `binary_id` (nextest's stable target identifier) maps to
-    /// the set of source files whose hunks must overlap a sentinel
-    /// `(1, i64::MAX)` row to re-select that test. The set captures cargo's
-    /// compile-time dependencies the function-level coverage can't observe:
-    ///
-    /// 1. **The target's own crate root** — `mod foo;` / `use ...;` in a
-    ///    file with no executable regions still affects every test in that
-    ///    target.
-    /// 2. **The package's lib crate root**, if this target isn't the lib
-    ///    itself — bins/integration tests/examples/benches all link against
-    ///    their package's lib by default. Over-including is safe (extra test
-    ///    run, not a miss) for the rare bin-without-lib case.
-    /// 3. **Lib crate roots of transitively-depended workspace packages**
-    ///    (path/workspace deps, normal + dev; proc-macro libs included) — a
-    ///    structural edit in `strings/src/lib.rs` must pull in `math`'s tests
-    ///    when `math` depends on `strings`. Registry deps are excluded; their
-    ///    files aren't in the working tree and can't appear in a diff anyway.
-    ///
-    /// `binary_id`s are constructed to match nextest's `RustBinaryId::from_parts`
-    /// (part of nextest's stable API), so a direct lookup against
-    /// `TestId.binary_id` from `cargo nextest list` is exact.
-    ///
-    /// Reads from the cached `metadata` JSON — no cargo spawn.
-    pub(crate) fn crate_root_sentinels_by_binary_id(
-        &self,
-        git_prefix: &Path,
-    ) -> Result<BTreeMap<String, BTreeSet<Utf8PathBuf>>> {
-        // No canonicalize: `workspace_root` and `target.src_path` both come
-        // from the same `cargo metadata` invocation and share whatever
-        // normalisation cargo applied. Calling `Path::canonicalize` here
-        // would diverge on Windows (verbatim `\\?\` prefix, 8.3 → long-name
-        // expansion of `RUNNER~1` → `runneradmin`) and no target would get
-        // a key.
-        let keys = DbKeys {
-            root: &self.workspace_root,
-            git_prefix,
-        };
+/// Crate-root sentinels for both kinds of binary nextest reports.
+#[derive(Default)]
+pub(crate) struct CrateRoots {
+    /// Test harnesses use nextest's stable binary id.
+    pub(crate) tests: BTreeMap<String, BTreeSet<Utf8PathBuf>>,
+    /// A spawned executable uses the package id and target name. Its own
+    /// root is attached only when coverage identifies that executable.
+    pub(crate) executables: BTreeMap<(String, String), Utf8PathBuf>,
+}
 
-        let Some(packages) = self.metadata.get("packages").and_then(|v| v.as_array()) else {
-            return Ok(BTreeMap::new());
-        };
-
-        let workspace_names: BTreeSet<&str> = packages
-            .iter()
-            .filter_map(|p| p.get("name").and_then(|v| v.as_str()))
-            .collect();
-
-        // Per-package: lib src_path (if any), test-producing targets, and
-        // workspace-package deps (normal + dev — both compile into tests).
-        let mut lib_src: BTreeMap<&str, Utf8PathBuf> = BTreeMap::new();
-        let mut targets_by_pkg: BTreeMap<&str, Vec<TestTarget>> = BTreeMap::new();
-        let mut deps_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-
-        for pkg in packages {
-            let Some(name) = pkg.get("name").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            if let Some(target_arr) = pkg.get("targets").and_then(|v| v.as_array()) {
-                for target in target_arr {
-                    if let Some(parsed) = parse_target(target, &keys) {
-                        // Recorded regardless of `runs_tests`, because the two
-                        // roles are independent: a `[lib] test = false` lib
-                        // builds no test harness of its own, but every other
-                        // target in the package — and every workspace package
-                        // that depends on it — still compiles against it. Its
-                        // crate root has to stay available to the "links to
-                        // own lib" and transitive-dep rules below, or a
-                        // structural edit there selects nothing. A
-                        // proc-macro crate root counts too: its dependents'
-                        // code is what it expands into, and coverage of a
-                        // proc-macro never reaches their test binaries.
-                        if matches!(parsed.kind, TargetKind::Lib | TargetKind::ProcMacro) {
-                            lib_src.insert(name, parsed.src_path.clone());
-                        }
-                        if parsed.runs_tests {
-                            targets_by_pkg.entry(name).or_default().push(parsed);
-                        }
-                    }
-                }
-            }
-            if let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_array()) {
-                let mut workspace_deps = BTreeSet::new();
-                for dep in deps {
-                    let Some(dep_name) = dep.get("name").and_then(|v| v.as_str()) else {
-                        continue;
-                    };
-                    // `kind`: null = normal, "dev" = dev-dep, "build" = build-dep.
-                    // build-deps only affect build.rs, not test compilation.
-                    let kind = dep.get("kind").and_then(|v| v.as_str());
-                    if kind == Some("build") {
-                        continue;
-                    }
-                    if !workspace_names.contains(dep_name) {
-                        continue;
-                    }
-                    workspace_deps.insert(dep_name);
-                }
-                deps_by_pkg.insert(name, workspace_deps);
-            }
-        }
-
-        // Transitive closure of workspace-package deps. Only used to union in
-        // the depended-on packages' lib src_paths, so the closure is shallow
-        // by structure (workspaces rarely have deep internal chains).
-        let transitive_deps: BTreeMap<&str, BTreeSet<&str>> = workspace_names
-            .iter()
-            .map(|p| (*p, transitive_closure(p, &deps_by_pkg)))
-            .collect();
-
-        let mut out: BTreeMap<String, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
-        for (pkg_name, targets) in &targets_by_pkg {
-            for target in targets {
-                let binary_id = build_binary_id(pkg_name, target.kind, &target.name);
-                let mut sentinels = BTreeSet::new();
-                sentinels.insert(target.src_path.clone());
-                if !matches!(target.kind, TargetKind::Lib) {
-                    if let Some(lib) = lib_src.get(pkg_name) {
-                        sentinels.insert(lib.clone());
-                    }
-                }
-                if let Some(deps) = transitive_deps.get(pkg_name) {
-                    for dep in deps {
-                        if let Some(lib) = lib_src.get(dep) {
-                            sentinels.insert(lib.clone());
-                        }
-                    }
-                }
-                out.insert(binary_id, sentinels);
-            }
-        }
-        Ok(out)
-    }
+#[derive(Default)]
+struct Package<'a> {
+    library: Option<Utf8PathBuf>,
+    dependencies: Vec<&'a str>,
+    tests: Vec<TestTarget>,
 }
 
 impl ProjectRoot {
-    /// The crate root of every `[[bin]]` target in the workspace, keyed by
-    /// `(package id, target name)` — the pair nextest's `non-test-binaries`
-    /// names each Cargo-built executable by.
-    ///
-    /// A test that runs one of these executables (through `CARGO_BIN_EXE_*`)
-    /// depends on its crate root the way it depends on its own: a `mod` or
-    /// `use` there changes what the executable does without touching any
-    /// function the test reached. `collect` attaches the root as a sentinel
-    /// to a test with evidence that it ran that executable.
-    pub(crate) fn bin_crate_roots(
-        &self,
-        git_prefix: &Path,
-    ) -> BTreeMap<(String, String), Utf8PathBuf> {
+    /// Each test target depends on its own source file, its package's library
+    /// and the libraries of its transitive normal and dev workspace dependencies.
+    /// This includes proc macros. Dependents compile the expanded code, but
+    /// their test binaries never record coverage of the macro itself.
+    pub(crate) fn crate_roots(&self, git_prefix: &Path) -> CrateRoots {
+        // The workspace and target paths already share Cargo's spelling.
+        // Canonicalizing one of them breaks strip_prefix on Windows.
         let keys = DbKeys {
             root: &self.workspace_root,
             git_prefix,
         };
-        let mut out = BTreeMap::new();
-        let Some(packages) = self.metadata.get("packages").and_then(|v| v.as_array()) else {
-            return out;
-        };
-        for pkg in packages {
-            let Some(id) = pkg.get("id").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let Some(targets) = pkg.get("targets").and_then(|v| v.as_array()) else {
-                continue;
-            };
-            for target in targets {
-                if let Some(parsed) = parse_target(target, &keys) {
-                    if parsed.kind == TargetKind::Bin {
-                        out.insert((id.to_string(), parsed.name), parsed.src_path);
-                    }
+        let members: BTreeMap<_, _> = self.metadata["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|pkg| Some((pkg["name"].as_str()?, pkg)))
+            .collect();
+        let mut roots = CrateRoots::default();
+        let mut packages = BTreeMap::new();
+        for (&name, pkg) in &members {
+            let mut package = Package::default();
+            // Resolve workspace edges once. Normal and dev dependencies
+            // contribute to tests, build dependencies only to build.rs.
+            for dep in pkg["dependencies"].as_array().into_iter().flatten() {
+                let Some(name) = dep["name"].as_str() else {
+                    continue;
+                };
+                if dep["kind"] != "build" && members.contains_key(name) {
+                    package.dependencies.push(name);
                 }
             }
+            for target in pkg["targets"].as_array().into_iter().flatten() {
+                let Some(target) = parse_target(target, &keys) else {
+                    continue;
+                };
+                // A target without a harness can still be linked or spawned.
+                match target.kind {
+                    TargetKind::Lib => {
+                        package.library = Some(target.src_path.clone());
+                    }
+                    TargetKind::Bin => {
+                        if let Some(id) = pkg["id"].as_str() {
+                            roots.executables.insert(
+                                (id.to_owned(), target.name.clone()),
+                                target.src_path.clone(),
+                            );
+                        }
+                    }
+                    TargetKind::Test => {}
+                }
+                if target.runs_tests {
+                    package.tests.push(target);
+                }
+            }
+            packages.insert(name, package);
         }
-        out
+
+        for (&name, package) in &packages {
+            if package.tests.is_empty() {
+                continue;
+            }
+            let libraries = library_roots(name, &packages);
+            for target in &package.tests {
+                let binary_id = build_binary_id(name, target.kind, &target.name);
+                let mut files = libraries.clone();
+                files.insert(target.src_path.clone());
+                roots.tests.insert(binary_id, files);
+            }
+        }
+        roots
     }
+}
+
+/// Include the package itself, so even in a cycle its library is visited
+/// once. Only workspace packages appear in Cargo's --no-deps metadata.
+fn library_roots<'a>(
+    start: &'a str,
+    packages: &BTreeMap<&'a str, Package<'a>>,
+) -> BTreeSet<Utf8PathBuf> {
+    let mut roots = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![start];
+    while let Some(name) = pending.pop() {
+        if seen.insert(name) {
+            let package = &packages[name];
+            roots.extend(package.library.iter().cloned());
+            pending.extend(package.dependencies.iter().copied());
+        }
+    }
+    roots
 }
 
 /// A target's role for sentinel scoping. Mirrors the cargo-target kinds
@@ -364,9 +296,6 @@ impl ProjectRoot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetKind {
     Lib,
-    /// Includes proc-macro libs — they can have unit tests, and nextest gives
-    /// them the same `<package>` binary_id shape as a regular lib.
-    ProcMacro,
     Bin,
     /// `tests/*.rs` integration test target.
     Test,
@@ -386,10 +315,8 @@ struct TestTarget {
     runs_tests: bool,
 }
 
-/// Every `crate-type` a `[lib]` target can declare other than `proc-macro`,
-/// which keeps its own [`TargetKind`]. Cargo reports a lib target's `kind` as
-/// the list of these it was declared with.
-const LIB_CRATE_TYPES: &[&str] = &["lib", "rlib", "dylib", "cdylib", "staticlib"];
+/// Cargo reports a library target's `kind` as its declared crate types.
+const LIB_CRATE_TYPES: &[&str] = &["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
 
 /// Parse one `cargo metadata` target into a [`TestTarget`], or `None` if its
 /// `kind` matches no arm below. This is the only place a target is dropped by
@@ -413,8 +340,6 @@ fn parse_target(target: &serde_json::Value, keys: &DbKeys) -> Option<TestTarget>
         .unwrap_or_default();
     let kind = if kinds.iter().any(|k| LIB_CRATE_TYPES.contains(k)) {
         TargetKind::Lib
-    } else if kinds.contains(&"proc-macro") {
-        TargetKind::ProcMacro
     } else if kinds.contains(&"bin") {
         TargetKind::Bin
     } else if kinds.contains(&"test") {
@@ -444,37 +369,10 @@ fn parse_target(target: &serde_json::Value, keys: &DbKeys) -> Option<TestTarget>
 /// - other (bin/bench/example) → `<package>::<kind>/<target>`
 fn build_binary_id(package: &str, kind: TargetKind, target_name: &str) -> String {
     match kind {
-        TargetKind::Lib | TargetKind::ProcMacro => package.to_string(),
+        TargetKind::Lib => package.to_string(),
         TargetKind::Test => format!("{package}::{target_name}"),
         TargetKind::Bin => format!("{package}::bin/{target_name}"),
     }
-}
-
-/// Compute the transitive closure of workspace-package deps starting from
-/// `start`. The closure excludes `start` itself even when a cycle leads
-/// back to it.
-fn transitive_closure<'a>(
-    start: &'a str,
-    deps_by_pkg: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-) -> BTreeSet<&'a str> {
-    let mut out: BTreeSet<&str> = BTreeSet::new();
-    let mut stack: Vec<&str> = deps_by_pkg
-        .get(start)
-        .map(|s| s.iter().copied().collect())
-        .unwrap_or_default();
-    while let Some(p) = stack.pop() {
-        if p == start || !out.insert(p) {
-            continue;
-        }
-        if let Some(next) = deps_by_pkg.get(p) {
-            for n in next {
-                if *n != start && !out.contains(n) {
-                    stack.push(n);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// List files changed in the working tree relative to HEAD: staged + unstaged
@@ -507,11 +405,7 @@ pub(crate) fn git_changed_files(project_root: &Path) -> Result<Vec<String>> {
             ":/",
         ],
     ] {
-        for path in run_git(project_root, &args)? {
-            if !files.contains(&path) {
-                files.push(path);
-            }
-        }
+        files.extend(run_git(project_root, &args)?);
     }
 
     // Filter out stray profraw files (from instrumented subprocesses that
@@ -669,7 +563,7 @@ pub(crate) fn git_changed_line_ranges(
 /// the file existed in the diff at all. Returns paths relative to the
 /// Git root.
 pub(crate) fn git_added_files_since(project_root: &Path, collect_sha: &str) -> Result<Vec<String>> {
-    let mut out = run_git(
+    run_git(
         project_root,
         &[
             "diff",
@@ -680,10 +574,7 @@ pub(crate) fn git_added_files_since(project_root: &Path, collect_sha: &str) -> R
             "-z",
             collect_sha,
         ],
-    )?;
-    out.sort();
-    out.dedup();
-    Ok(out)
+    )
 }
 
 /// Operates on bytes because content lines can carry arbitrary non-UTF-8
@@ -905,16 +796,18 @@ mod tests {
     }
 
     #[test]
-    fn working_tree_happy_path() -> Result<()> {
+    fn working_tree_files_are_unique_across_index_and_worktree() -> Result<()> {
         let dir = tempfile::tempdir()?;
         init_repo(dir.path())?;
         std::fs::write(dir.path().join("new.txt"), b"x")?;
+        let tracked = dir.path().join("README.md");
+        std::fs::write(&tracked, b"staged\n")?;
+        git(dir.path(), &["add", "README.md"]);
+        std::fs::write(&tracked, b"hello\n")?;
 
-        let files = git_changed_files(dir.path())?;
-        assert!(
-            files.iter().any(|f| f == "new.txt"),
-            "expected new.txt in {files:?}"
-        );
+        // Undoing the staged edit in the worktree leaves the file in both
+        // diffs, even though a single diff against HEAD would miss it.
+        assert_eq!(git_changed_files(dir.path())?, ["README.md", "new.txt"]);
         Ok(())
     }
 
@@ -1285,10 +1178,6 @@ mod tests {
             build_binary_id("foo-lib", TargetKind::Lib, "foo_lib"),
             "foo-lib"
         );
-        assert_eq!(
-            build_binary_id("foo-derive", TargetKind::ProcMacro, "derive"),
-            "foo-derive"
-        );
         // Integration test: package::target.
         assert_eq!(
             build_binary_id("foo-lib", TargetKind::Test, "foo_test"),
@@ -1302,52 +1191,31 @@ mod tests {
     }
 
     #[test]
-    fn transitive_closure_walks_dep_graph() {
-        // a -> b -> c, a -> d, e isolated
-        let mut deps: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        deps.insert("a", ["b", "d"].into_iter().collect());
-        deps.insert("b", ["c"].into_iter().collect());
-        deps.insert("c", BTreeSet::new());
-        deps.insert("d", BTreeSet::new());
-        deps.insert("e", BTreeSet::new());
-
+    fn library_roots_follow_workspace_dependencies_through_cycles() {
+        let package = |name: &str, dependencies| Package {
+            library: Some(Utf8PathBuf::from(name)),
+            dependencies,
+            tests: vec![],
+        };
+        let packages = BTreeMap::from([
+            ("a", package("a", vec!["b", "d"])),
+            ("b", package("b", vec!["c"])),
+            ("c", package("c", vec!["b"])),
+            ("d", package("d", vec![])),
+            ("e", package("e", vec![])),
+        ]);
         assert_eq!(
-            transitive_closure("a", &deps),
-            ["b", "c", "d"].into_iter().collect()
+            library_roots("a", &packages),
+            ["a", "b", "c", "d"].map(Utf8PathBuf::from).into()
         );
-        assert_eq!(transitive_closure("b", &deps), ["c"].into_iter().collect());
-        assert_eq!(transitive_closure("c", &deps), BTreeSet::new());
-        assert_eq!(transitive_closure("e", &deps), BTreeSet::new());
-        // Unknown package: no deps known, empty closure.
-        assert_eq!(transitive_closure("zzz", &deps), BTreeSet::new());
     }
 
-    #[test]
-    fn transitive_closure_handles_cycles() {
-        // a -> b -> a (a hypothetical cycle the metadata layer might surface).
-        let mut deps: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        deps.insert("a", ["b"].into_iter().collect());
-        deps.insert("b", ["a"].into_iter().collect());
-
-        // Walk must terminate; closure excludes the start node.
-        assert_eq!(transitive_closure("a", &deps), ["b"].into_iter().collect());
-    }
-
-    /// Synthesize a `cargo metadata --no-deps` JSON shape inside a tempdir
-    /// and check that `crate_root_sentinels_by_binary_id` returns the
-    /// per-target sentinel sets we expect: own crate root, package's lib for
-    /// non-lib targets, and lib roots of transitively-depended workspace
-    /// packages. Covers both the per-target (within-package) and
-    /// cross-package (transitive dep) layers.
+    /// Each target gets its own root and the libraries of just the packages
+    /// it depends on directly or transitively.
     #[test]
     fn sentinels_per_target_with_path_dep_chain() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        // Use the same canonicalize the production path uses: bare
-        // canonicalize on Windows returns a `\\?\` verbatim path, which the
-        // production `crate_root_sentinels_by_binary_id` strips before
-        // calling strip_prefix — so the synthesized metadata src_paths must
-        // already be in the stripped form, otherwise strip_prefix sees one
-        // verbatim path and one plain path and silently rejects every target.
+        // Cargo reports the workspace and the targets in the same path form.
         let root = canonicalize_no_verbatim(dir.path())?;
         let math_lib = root.join("math/src/lib.rs");
         let math_int = root.join("math/tests/integration.rs");
@@ -1407,7 +1275,7 @@ mod tests {
             manifest_paths: vec![],
             metadata,
         };
-        let map = project.crate_root_sentinels_by_binary_id(Path::new(""))?;
+        let map = project.crate_roots(Path::new("")).tests;
 
         let p = |s: &str| Utf8PathBuf::from(s);
 
@@ -1461,12 +1329,6 @@ mod tests {
     /// integration tests, and every workspace package that depends on it,
     /// still compile against it, so its crate root must remain a sentinel for
     /// those binaries.
-    ///
-    /// `parse_target` used to bail on `test: false`, which dropped the lib
-    /// before `lib_src` ever saw it: `math::integration` lost
-    /// `math/src/lib.rs` and `strings/src/lib.rs`, so a structural edit to
-    /// either (a new `mod`, a changed `use`) selected no test at all — silent
-    /// under-selection, with nothing downstream to catch it.
     #[test]
     fn lib_without_test_harness_still_seeds_sentinels() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1514,7 +1376,7 @@ mod tests {
             manifest_paths: vec![],
             metadata,
         };
-        let map = project.crate_root_sentinels_by_binary_id(Path::new(""))?;
+        let map = project.crate_roots(Path::new("")).tests;
 
         let p = |s: &str| Utf8PathBuf::from(s);
 
@@ -1545,11 +1407,7 @@ mod tests {
     /// yet nextest lists its unit tests under the bare package name, as for
     /// any lib. A proc-macro lib is reported as `kind: ["proc-macro"]`.
     ///
-    /// `parse_target` used to match only the literal `lib`, so the cdylib
-    /// target was dropped: `ffi` had no `binary_id` entry at all and a
-    /// structural edit to `ffi/src/lib.rs` selected none of its own tests,
-    /// nor `app`'s. The proc-macro target survived parsing but never reached
-    /// `lib_src`, so `app` lost `derive/src/lib.rs` as a sentinel.
+    /// Both roots also matter to the tests of any package using these libs.
     #[test]
     fn non_literal_lib_crate_types_seed_sentinels() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1603,10 +1461,11 @@ mod tests {
             manifest_paths: vec![],
             metadata,
         };
-        let map = project.crate_root_sentinels_by_binary_id(Path::new(""))?;
+        let map = project.crate_roots(Path::new("")).tests;
 
         let p = |s: &str| Utf8PathBuf::from(s);
 
+        assert_eq!(map["derive"], BTreeSet::from([p("derive/src/lib.rs")]));
         assert_eq!(
             map.get("ffi"),
             Some(&[p("ffi/src/lib.rs")].into_iter().collect::<BTreeSet<_>>()),
