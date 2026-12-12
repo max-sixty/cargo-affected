@@ -5,8 +5,8 @@
 //! than a file-level cache.
 
 use crate::{
-    cargo_affected, distinct_stored, git, init_git_with_initial_commit, replace_in_file,
-    write_two_module_project,
+    cargo_affected, combined_output, distinct_stored, init_git_with_initial_commit,
+    replace_in_file, write_two_module_project,
 };
 
 #[test]
@@ -19,29 +19,20 @@ fn function_body_edit_selects_only_that_test() {
     let collect = cargo_affected(dir, &["affected", "collect"]);
     assert!(
         collect.status.success(),
-        "collect failed: {}\nstdout: {}",
-        String::from_utf8_lossy(&collect.stderr),
-        String::from_utf8_lossy(&collect.stdout)
+        "collect failed:\n{}",
+        combined_output(&collect)
     );
 
     // Sanity-check that the DB picked up all three tests and anchored their
     // rows to a real collect_sha. The DB is a black box for the rest of the
     // suite — this scenario doubles as smoke for `collect` so other scenarios
     // can rely on it without each re-checking the schema.
-    let db_path = dir.join("target/affected/coverage.db");
     assert!(
-        db_path.exists(),
+        dir.join("target/affected/coverage.db").exists(),
         "target/affected/coverage.db should exist after collect"
     );
-    let conn = rusqlite::Connection::open(&db_path).unwrap();
-    let test_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(DISTINCT test_name) FROM test_regions",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(test_count, 3, "expected 3 tests in DB");
+    let tests = distinct_stored(dir, "test_name", None);
+    assert_eq!(tests.len(), 3, "expected 3 tests in DB, got {tests:?}");
     let stored_shas = distinct_stored(dir, "collect_sha", None);
     assert_eq!(
         stored_shas.len(),
@@ -60,31 +51,22 @@ fn function_body_edit_selects_only_that_test() {
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b /* edited */");
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&status.stdout);
+    let out = combined_output(&status);
+    assert!(status.status.success(), "status failed:\n{out}");
 
     assert!(
-        stdout.contains("test_add"),
-        "status should list test_add (its function body changed), got:\n{stdout}"
+        out.contains("test_add"),
+        "status should list test_add (its function body changed), got:\n{out}"
     );
     assert!(
-        !stdout.contains("test_multiply"),
+        !out.contains("test_multiply"),
         "status should NOT list test_multiply (multiply unchanged) — \
-         function-level narrowing failed:\n{stdout}"
+         function-level narrowing failed:\n{out}"
     );
     assert!(
-        !stdout.contains("test_greet"),
-        "status should NOT list test_greet (strings.rs unchanged):\n{stdout}"
+        !out.contains("test_greet"),
+        "status should NOT list test_greet (strings.rs unchanged):\n{out}"
     );
-
-    // Restore the working tree so a subsequent `git` invocation in the same
-    // dir wouldn't see a residual edit. Each scenario uses its own dir, so
-    // this is belt-and-braces — but cheap and clarifying.
-    git(dir, &["checkout", "--", "src/math.rs"]);
 }
 
 #[test]
@@ -104,8 +86,8 @@ fn collect_keeps_tests_whose_names_sanitize_identically() {
     let collect = cargo_affected(dir, &["affected", "collect", "--", "--test-threads=1"]);
     assert!(
         collect.status.success(),
-        "collect failed: {}",
-        crate::combined_output(&collect)
+        "collect failed:\n{}",
+        combined_output(&collect)
     );
     let names = distinct_stored(dir, "test_name", None);
     for name in ["a::b", "a__b", "café", "cafè"] {

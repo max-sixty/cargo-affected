@@ -120,8 +120,8 @@ fn lib_bin_same_basename_resolves_via_nextest_binary_id() {
     let stderr = String::from_utf8_lossy(&collect.stderr);
     assert!(
         collect.status.success(),
-        "collect failed: stderr=\n{stderr}\nstdout=\n{}",
-        String::from_utf8_lossy(&collect.stdout)
+        "collect failed:\n{}",
+        combined_output(&collect)
     );
     // Every test must produce coverage. A `binary_id` the shim can't resolve
     // is a *soft* failure — that test lands as `Skipped` and collect still
