@@ -29,7 +29,7 @@ fn new_integration_test_is_selected_and_tagged() {
     assert!(
         collect.status.success(),
         "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
+        combined_output(&collect)
     );
 
     // Add a test that didn't exist at collect time. It has no row in the DB,
@@ -42,24 +42,19 @@ fn new_integration_test_is_selected_and_tagged() {
     .unwrap();
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
+    let out = combined_output(&status);
     assert!(
         status.status.success(),
-        "status (with new test) failed: {}",
-        String::from_utf8_lossy(&status.stderr)
+        "status (with new test) failed:\n{out}"
     );
-    let stdout = String::from_utf8_lossy(&status.stdout);
 
     assert!(
-        stdout.contains("test_brand_new"),
-        "status should list the new test, got:\n{stdout}"
+        out.contains("test_brand_new (new)"),
+        "status should list the new test tagged (new), got:\n{out}"
     );
     assert!(
-        stdout.contains("(new)"),
-        "status should tag new tests with (new), got:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("1 new"),
-        "status should report 1 new test in the summary, got:\n{stdout}"
+        out.contains("1 new"),
+        "status should report 1 new test in the summary, got:\n{out}"
     );
 }
 
@@ -79,7 +74,7 @@ fn ignored_test_not_perpetually_new() {
     assert!(
         collect.status.success(),
         "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
+        combined_output(&collect)
     );
 
     // Clean tree: the only test missing from the DB is the ignored one. It
@@ -88,7 +83,7 @@ fn ignored_test_not_perpetually_new() {
     assert!(
         status.status.success(),
         "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
+        combined_output(&status)
     );
     let combined = combined_output(&status);
     assert!(
@@ -107,7 +102,7 @@ fn ignored_test_not_perpetually_new() {
     assert!(
         status.status.success(),
         "status after un-ignore failed: {}",
-        String::from_utf8_lossy(&status.stderr)
+        combined_output(&status)
     );
     let combined = combined_output(&status);
     assert!(
@@ -136,7 +131,7 @@ fn newly_ignored_test_excluded_from_affected() {
     assert!(
         collect.status.success(),
         "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
+        combined_output(&collect)
     );
 
     // Mark test_add `#[ignore]` AND modify add()'s body. The diff hunk on
@@ -157,7 +152,7 @@ fn newly_ignored_test_excluded_from_affected() {
     assert!(
         status.status.success(),
         "status failed: {}",
-        String::from_utf8_lossy(&status.stderr),
+        combined_output(&status)
     );
     let combined = combined_output(&status);
     assert!(
@@ -171,10 +166,9 @@ fn newly_ignored_test_excluded_from_affected() {
     assert!(
         run.status.success(),
         "run with only a newly-ignored affected test must exit 0 (no \
-         nextest invocation), got status={:?} stderr=\n{}\nstdout=\n{}",
+         nextest invocation), got status={:?}:\n{}",
         run.status.code(),
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
+        combined_output(&run),
     );
 }
 
@@ -197,7 +191,7 @@ fn run_with_positional_filter_excludes_unmatching_new_tests() {
     assert!(
         collect.status.success(),
         "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
+        combined_output(&collect)
     );
 
     // Add a new test that doesn't match the positional filter we'll run with.
@@ -215,10 +209,9 @@ fn run_with_positional_filter_excludes_unmatching_new_tests() {
     assert!(
         run.status.success(),
         "run with a positional filter that excludes the new test must exit 0, \
-         got status={:?} stderr=\n{}\nstdout=\n{}",
+         got status={:?}:\n{}",
         run.status.code(),
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
+        combined_output(&run),
     );
     let combined = combined_output(&run);
     assert!(
@@ -276,7 +269,7 @@ fn new_test_detection_uses_run_features() {
     assert!(
         collect.status.success(),
         "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
+        combined_output(&collect)
     );
 
     // Run with --features extra on a clean tree. test_extra exists only in
@@ -285,9 +278,8 @@ fn new_test_detection_uses_run_features() {
     let run = cargo_affected(dir, &["affected", "run", "-v", "--", "--features", "extra"]);
     assert!(
         run.status.success(),
-        "run failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout)
+        "run failed: output:\n{}",
+        combined_output(&run)
     );
     let combined = combined_output(&run);
     assert!(
@@ -321,7 +313,7 @@ fn status_prediction_uses_run_features() {
     assert!(
         collect.status.success(),
         "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
+        combined_output(&collect)
     );
 
     // Without the passthrough, the featured test isn't built and so isn't
@@ -330,7 +322,7 @@ fn status_prediction_uses_run_features() {
     assert!(
         bare.status.success(),
         "status failed: {}",
-        String::from_utf8_lossy(&bare.stderr)
+        combined_output(&bare)
     );
     let bare = combined_output(&bare);
     assert!(
@@ -345,9 +337,8 @@ fn status_prediction_uses_run_features() {
     );
     assert!(
         status.status.success(),
-        "status --features failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&status.stderr),
-        String::from_utf8_lossy(&status.stdout)
+        "status --features failed: output:\n{}",
+        combined_output(&status)
     );
     let combined = combined_output(&status);
     assert!(
