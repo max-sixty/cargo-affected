@@ -12,7 +12,10 @@
 
 use std::path::Path;
 
-use crate::{cargo_affected, combined_output, git, init_git_with_initial_commit, replace_in_file};
+use crate::{
+    assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
+    replace_in_file,
+};
 
 /// Crate whose only test reads `golden.txt` at runtime and compares it to what
 /// `greeting()` returns — a hermetic stand-in for an insta snapshot or doc-sync
@@ -103,11 +106,7 @@ fn config_rule_selects_test_for_non_rust_input_change() {
     // body — but nothing links `golden.txt` to it. (`GREETING` is a `const`:
     // it instruments no function, so it gets no range of its own.)
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // The non-Rust input changes. No Rust hunk → coverage selects nothing.
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
@@ -158,11 +157,7 @@ fn config_rule_rescues_committed_added_input() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Add a brand-new input and commit it: it's an addition since collect_sha,
     // with no modified sibling. Only `git_added_files_since` surfaces it.
@@ -200,11 +195,7 @@ fn config_rule_bogus_filterset_fails_loudly() {
     // Seed coverage. `collect` doesn't resolve filtersets (no diff yet) so the
     // bogus rule doesn't block the cache.
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Touch the rule's input. Resolution now happens — and must fail.
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
@@ -233,11 +224,7 @@ fn config_rule_inert_when_no_glob_matches() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit a Rust file (not golden.txt). The rule's glob doesn't match, so the
     // config category stays empty and selection is driven purely by coverage.
@@ -350,11 +337,7 @@ fn config_rule_selects_only_the_tests_its_filterset_matches() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     let out = combined_output(&cargo_affected(dir, &["affected", "status", "-v"]));
@@ -400,11 +383,7 @@ fn config_rule_ignores_the_callers_filterset() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     let out = combined_output(&cargo_affected(
@@ -454,11 +433,7 @@ fn config_rule_does_not_warn_when_the_caller_filters_its_test_out() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     let out = combined_output(&cargo_affected(
@@ -507,11 +482,7 @@ fn config_rule_warns_for_a_filterset_that_matches_nothing() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     let out = combined_output(&cargo_affected(dir, &["affected", "status", "-v"]));
@@ -546,11 +517,7 @@ fn config_rule_resolves_under_a_libtest_passthrough() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     let out = cargo_affected(
@@ -566,10 +533,7 @@ fn config_rule_resolves_under_a_libtest_passthrough() {
         ],
     );
     let text = combined_output(&out);
-    assert!(
-        out.status.success(),
-        "a libtest passthrough must not fail rule resolution: {text}"
-    );
+    assert_success(&out, "a libtest passthrough must not fail rule resolution");
     assert!(
         text.contains("golden_matches (config)"),
         "the rule still resolves to its own test: {text}"
@@ -603,20 +567,16 @@ fn config_rule_does_not_warn_when_the_caller_scopes_the_build() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("golden.txt"), "hello", "hi");
     // `--test other` builds only the `other` target, so `golden_matches` is
     // absent from the rule's listing entirely rather than mismatched in it.
     let out = cargo_affected(dir, &["affected", "status", "-v", "--", "--test", "other"]);
     let text = combined_output(&out);
-    assert!(
-        out.status.success(),
-        "a build-scoped passthrough must not fail rule resolution: {text}"
+    assert_success(
+        &out,
+        "a build-scoped passthrough must not fail rule resolution",
     );
     assert!(
         !text.contains("matched no tests"),

@@ -3,7 +3,10 @@
 
 use std::{fs, path::Path};
 
-use crate::{cargo_affected, combined_output, git, init_git_with_initial_commit, replace_in_file};
+use crate::{
+    assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
+    replace_in_file,
+};
 
 fn write_nested_member(repo: &Path) {
     let member = repo.join("member");
@@ -69,11 +72,7 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
     let member = repo.join("member");
 
     let collect = cargo_affected(&member, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "baseline collect failed: {}",
-        combined_output(&collect),
-    );
+    assert_success(&collect, "baseline collect failed");
 
     // Both the coverage DB and JSON report must name paths relative to Git's
     // root. The old implementation recorded src/logic.rs in the database
@@ -102,11 +101,7 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
             "full",
         ],
     );
-    assert!(
-        status.status.success(),
-        "status: {}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status failed");
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["cache"]["status"], "hit-exact");
@@ -151,11 +146,7 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
     git(repo, &["checkout", "--", "member/src/logic.rs"]);
     fs::write(member.join("fixtures/test.snap"), "modified\n").unwrap();
     let rule = cargo_affected(&member, &["affected", "status"]);
-    assert!(
-        rule.status.success(),
-        "config rule: {}",
-        combined_output(&rule)
-    );
+    assert_success(&rule, "config-rule status failed");
     assert!(
         combined_output(&rule).contains("selection=1/2"),
         "workspace-relative input rule failed: {}",

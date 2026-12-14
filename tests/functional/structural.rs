@@ -4,7 +4,8 @@
 //! struct's layout or trait impls.
 
 use crate::{
-    cargo_affected, init_git_with_initial_commit, replace_in_file, write_two_module_project,
+    assert_success, cargo_affected, init_git_with_initial_commit, replace_in_file,
+    write_two_module_project,
 };
 
 #[test]
@@ -15,11 +16,7 @@ fn added_derive_pulls_in_all_file_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Adding a derive lands between functions — no stored range overlaps,
     // so the per-hunk backstop must kick in and select every test that ever
@@ -32,11 +29,7 @@ fn added_derive_pulls_in_all_file_tests() {
     );
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    assert_success(&status, "status failed");
     let stdout = String::from_utf8_lossy(&status.stdout);
 
     assert!(

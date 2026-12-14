@@ -11,7 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    assert_no_staging_dirs, cargo_affected, init_git_with_initial_commit, write_two_module_project,
+    assert_no_staging_dirs, assert_success, cargo_affected, init_git_with_initial_commit,
+    write_two_module_project,
 };
 
 fn collect_profraws_outside_target(root: &Path) -> Vec<PathBuf> {
@@ -57,11 +58,7 @@ fn collect_leaves_no_profraw_outside_target() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     let leaks = collect_profraws_outside_target(dir);
     assert!(
@@ -89,11 +86,7 @@ fn collect_removes_staging_dirs_on_success() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     assert_no_staging_dirs(dir, "collect");
     // Sanity: the DB the cleanup is supposed to preserve must still be there.

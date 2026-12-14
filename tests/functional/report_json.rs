@@ -17,7 +17,8 @@
 //! `selection.changed_files` with the artifact itself.
 
 use crate::{
-    cargo_affected, init_git_with_initial_commit, replace_in_file, write_two_module_project,
+    assert_success, cargo_affected, init_git_with_initial_commit, replace_in_file,
+    write_two_module_project,
 };
 
 /// Read and parse a report the CLI just wrote.
@@ -40,11 +41,7 @@ fn report_json_documents_selection_in_full_detail() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Function-body edit on `add` — one test selected, by line overlap.
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b /* edited */");
@@ -60,11 +57,7 @@ fn report_json_documents_selection_in_full_detail() {
             "full",
         ],
     );
-    assert!(
-        out.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out, "status failed");
 
     let report = read_report(&dir.join("target/affected/report.json"));
 
@@ -204,11 +197,7 @@ fn report_json_summary_detail_omits_per_test_vectors() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b /* edited */");
 
     let out = cargo_affected(
@@ -220,11 +209,7 @@ fn report_json_summary_detail_omits_per_test_vectors() {
             "target/affected/report.json",
         ],
     );
-    assert!(
-        out.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out, "status failed");
 
     let report = read_report(&dir.join("target/affected/report.json"));
     assert_eq!(report["selection"]["summary"]["mode"], "selection");
@@ -251,11 +236,7 @@ fn report_json_full_suite_shape_under_all() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     let out = cargo_affected(
         dir,
@@ -267,11 +248,7 @@ fn report_json_full_suite_shape_under_all() {
             "target/affected/report.json",
         ],
     );
-    assert!(
-        out.status.success(),
-        "run --all failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out, "run --all failed");
 
     let report = read_report(&dir.join("target/affected/report.json"));
     assert_eq!(report["command"], "run");

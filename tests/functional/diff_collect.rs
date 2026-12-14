@@ -17,8 +17,8 @@
 //! from the repository.
 
 use crate::{
-    assert_no_staging_dirs, cargo_affected, combined_output, commit_extra_module, distinct_stored,
-    git, git_head, init_git_with_initial_commit, replace_in_file, reset_and_prune,
+    assert_no_staging_dirs, assert_success, cargo_affected, combined_output, commit_extra_module,
+    distinct_stored, git, git_head, init_git_with_initial_commit, replace_in_file, reset_and_prune,
     write_two_module_project,
 };
 
@@ -35,11 +35,7 @@ fn diff_collect_re_anchors_only_affected_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "initial collect failed");
     let initial_sha = git_head(dir);
 
     // Edit `add`'s body and commit so HEAD moves. The edit overlaps test_add's
@@ -51,12 +47,7 @@ fn diff_collect_re_anchors_only_affected_tests() {
     assert_ne!(initial_sha, edited_sha);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
-    );
+    assert_success(&diff, "collect --diff failed");
 
     // The re-collect summary should pick exactly one test (test_add).
     let combined = combined_output(&diff);
@@ -145,11 +136,7 @@ fn diff_collect_accumulates_distinct_shas_across_rounds() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
     let sha0 = git_head(dir);
 
     // Round 1: edit a.rs `fa` body. Only test_fa should rerun.
@@ -158,11 +145,7 @@ fn diff_collect_accumulates_distinct_shas_across_rounds() {
     git(dir, &["commit", "-q", "-m", "round1: edit fa"]);
     let sha1 = git_head(dir);
     let diff1 = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff1.status.success(),
-        "round1 --diff failed: {}",
-        String::from_utf8_lossy(&diff1.stderr),
-    );
+    assert_success(&diff1, "round1 --diff failed");
 
     // Round 2: edit b.rs `fb` body. Only test_fb should rerun. test_fa
     // remains at sha1, test_fc remains at sha0 — three distinct shas.
@@ -171,12 +154,7 @@ fn diff_collect_accumulates_distinct_shas_across_rounds() {
     git(dir, &["commit", "-q", "-m", "round2: edit fb"]);
     let sha2 = git_head(dir);
     let diff2 = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff2.status.success(),
-        "round2 --diff failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff2.stderr),
-        String::from_utf8_lossy(&diff2.stdout),
-    );
+    assert_success(&diff2, "round2 --diff failed");
     let combined2 = combined_output(&diff2);
     assert!(
         combined2.contains("1 test to recollect"),
@@ -228,35 +206,21 @@ fn run_after_diff_collect_selects_nothing_on_a_clean_tree() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
 
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b /* edited */");
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "edit add"]);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
-    );
+    assert_success(&diff, "collect --diff failed");
 
     // Working tree is clean and HEAD is the sha `--diff` just anchored at.
     // Nothing should run — and nothing should run on the invocation after
     // it either, since `run` never writes coverage rows.
     for attempt in 1..=2 {
         let run = cargo_affected(dir, &["affected", "run", "-v"]);
-        assert!(
-            run.status.success(),
-            "run #{attempt} failed: stderr=\n{}\nstdout=\n{}",
-            String::from_utf8_lossy(&run.stderr),
-            String::from_utf8_lossy(&run.stdout),
-        );
+        assert_success(&run, &format!("run #{attempt} failed"));
         let combined = combined_output(&run);
         assert!(
             !combined.contains("test_multiply"),
@@ -280,8 +244,8 @@ fn diff_collect_errors_with_no_prior_collect() {
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
     assert!(
         !diff.status.success(),
-        "collect --diff with no prior coverage should fail; got success:\nstderr=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
+        "collect --diff with no prior coverage should fail; got success:\n{}",
+        combined_output(&diff),
     );
 
     let stderr = String::from_utf8_lossy(&diff.stderr);
@@ -313,11 +277,7 @@ fn run_uses_sibling_sha_without_stranding_or_widening() {
 
     // Full collect at sha0 — every test anchored at sha0.
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit a.rs, commit, --diff → test_fa moves to sha1; test_fb/test_fc
     // remain at sha0.
@@ -326,11 +286,7 @@ fn run_uses_sibling_sha_without_stranding_or_widening() {
     git(dir, &["commit", "-q", "-m", "edit fa"]);
     let sha1 = git_head(dir);
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "--diff failed: {}",
-        String::from_utf8_lossy(&diff.stderr),
-    );
+    assert_success(&diff, "--diff failed");
 
     // Reset HEAD back to sha0. sha1 is now a sibling (still in the repo via
     // its loose object, just not on HEAD's lineage); sha0 is HEAD itself.
@@ -342,12 +298,7 @@ fn run_uses_sibling_sha_without_stranding_or_widening() {
     // anchored at. So selection picks test_fa as `affected`, not `new`, and
     // the other tests stay skipped.
     let run = cargo_affected(dir, &["affected", "run", "-v"]);
-    assert!(
-        run.status.success(),
-        "run across reachable shas should succeed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
-    );
+    assert_success(&run, "run across reachable shas should succeed");
     let combined = combined_output(&run);
 
     // Selection chose exactly one test (test_fa — anchored at sha1, which is
@@ -411,11 +362,7 @@ fn run_unions_affected_and_stranded_when_sha_is_missing() {
     let sha0 = git_head(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "collect failed");
 
     // Diff round: edit a.rs, commit, --diff → test_fa moves to sha1.
     // test_fb/test_fc stay at sha0.
@@ -424,11 +371,7 @@ fn run_unions_affected_and_stranded_when_sha_is_missing() {
     git(dir, &["commit", "-q", "-m", "edit fa"]);
     let sha1 = git_head(dir);
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "--diff failed: {}",
-        String::from_utf8_lossy(&diff.stderr),
-    );
+    assert_success(&diff, "--diff failed");
 
     reset_and_prune(dir, &sha0, &sha1);
 
@@ -438,12 +381,7 @@ fn run_unions_affected_and_stranded_when_sha_is_missing() {
     replace_in_file(&dir.join("src/b.rs"), "x + 1", "x + 1 /* run-time edit */");
 
     let run = cargo_affected(dir, &["affected", "run", "-v"]);
-    assert!(
-        run.status.success(),
-        "run failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
-    );
+    assert_success(&run, "run failed");
     let combined = combined_output(&run);
 
     // The breakdown is the assertion that matters: one hit from each
@@ -496,20 +434,14 @@ fn diff_collect_succeeds_when_sha_is_sibling() {
     commit_extra_module(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "collect failed");
 
     git(dir, &["reset", "--hard", "-q", &init_sha]);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff with a sibling collect_sha should succeed:\nstderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
+    assert_success(
+        &diff,
+        "collect --diff with a sibling collect_sha should succeed",
     );
     let stderr = String::from_utf8_lossy(&diff.stderr);
     assert!(
@@ -530,11 +462,7 @@ fn diff_collect_prunes_deleted_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
 
     // Strip just the `#[test]` attribute so the function still compiles
     // (avoids a syntactic delete that would re-flow nearby line numbers
@@ -548,12 +476,7 @@ fn diff_collect_prunes_deleted_tests() {
     git(dir, &["commit", "-q", "-m", "demote test_multiply"]);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
-    );
+    assert_success(&diff, "collect --diff failed");
 
     let combined = combined_output(&diff);
     assert!(
@@ -591,11 +514,7 @@ fn diff_collect_keeps_ignored_test_rows() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
 
     // Edit `add`'s body so test_add is rerun (a non-ignored test must run,
     // or `--diff` would have no profraw to extract), and mark test_multiply
@@ -610,12 +529,7 @@ fn diff_collect_keeps_ignored_test_rows() {
     git(dir, &["commit", "-q", "-m", "ignore test_multiply"]);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
-    );
+    assert_success(&diff, "collect --diff failed");
     let combined = combined_output(&diff);
     assert!(
         !combined.contains("pruned"),
@@ -645,11 +559,7 @@ fn diff_collect_all_phantom_selection_prunes_cleanly() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
 
     // Strip BOTH `#[test]` attributes in math.rs. Both functions still
     // compile (the dead_code lint is just a warning) but neither is a test
@@ -671,12 +581,9 @@ fn diff_collect_all_phantom_selection_prunes_cleanly() {
     git(dir, &["commit", "-q", "-m", "demote both math tests"]);
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff with all-phantom selection should exit 0; \
-         stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
+    assert_success(
+        &diff,
+        "collect --diff with all-phantom selection should exit 0",
     );
 
     let combined = combined_output(&diff);
@@ -716,11 +623,7 @@ fn diff_collect_clean_tree_exits_zero() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "initial collect failed");
 
     let db_path = dir.join("target/affected/coverage.db");
     let row_count = || -> i64 {
@@ -735,9 +638,8 @@ fn diff_collect_clean_tree_exits_zero() {
     assert_eq!(
         diff.status.code(),
         Some(0),
-        "collect --diff on clean tree should exit 0; stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&diff.stderr),
-        String::from_utf8_lossy(&diff.stdout),
+        "collect --diff on clean tree should exit 0:\n{}",
+        combined_output(&diff),
     );
 
     let combined = combined_output(&diff);
@@ -789,11 +691,7 @@ fn diff_collect_errors_when_every_sha_is_missing() {
     let collect_commit = git_head(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr),
-    );
+    assert_success(&collect, "collect failed");
 
     reset_and_prune(dir, &init_sha, &collect_commit);
 

@@ -10,7 +10,8 @@
 //! must report there's no usable coverage and point the user at `collect`.
 
 use crate::{
-    cargo_affected, combined_output, init_git_with_initial_commit, write_two_module_project,
+    assert_success, cargo_affected, combined_output, init_git_with_initial_commit,
+    write_two_module_project,
 };
 
 #[test]
@@ -21,11 +22,7 @@ fn cargo_toml_change_invalidates_fingerprint() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Mutate the package's Cargo.toml. Any tracked field works — bumping the
     // version is the cheapest change that touches the fingerprint without
@@ -39,7 +36,7 @@ fn cargo_toml_change_invalidates_fingerprint() {
 
     let status = cargo_affected(dir, &["affected", "status"]);
     let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
+    assert_success(&status, "status failed");
 
     // status.rs prints this phrase when the fingerprints table is non-empty
     // but no rows match the current fingerprint, and names which components

@@ -18,7 +18,8 @@
 //! is the end-to-end check that real ranges come out the far end.
 
 use crate::{
-    cargo_affected, function_range_rows, init_git_with_initial_commit, write_two_module_project,
+    assert_success, cargo_affected, function_range_rows, init_git_with_initial_commit,
+    write_two_module_project,
 };
 
 #[test]
@@ -29,12 +30,7 @@ fn collect_writes_non_sentinel_function_ranges() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}\nstdout: {}",
-        String::from_utf8_lossy(&collect.stderr),
-        String::from_utf8_lossy(&collect.stdout)
-    );
+    assert_success(&collect, "collect failed");
 
     assert!(
         function_range_rows(dir, "") > 0,

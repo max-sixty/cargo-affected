@@ -132,6 +132,21 @@ pub(crate) fn combined_output(out: &Output) -> String {
     )
 }
 
+/// Assert that a `cargo affected` invocation exited 0, panicking with its exit
+/// status and its whole `combined_output` otherwise. `context` names the step,
+/// e.g. `"collect failed"`. Stderr alone hides most of what diagnoses a
+/// failure — `status` prints its inventory and plan to stdout — so every
+/// success check goes through here rather than formatting a stream itself.
+#[track_caller]
+pub(crate) fn assert_success(out: &Output, context: &str) {
+    assert!(
+        out.status.success(),
+        "{context} ({}):\n{}",
+        out.status,
+        combined_output(out)
+    );
+}
+
 /// Assert no per-PID staging dir — `profraw-*/`, `results-*/`,
 /// `function-maps-*/` — survives under `<root>/target/affected/`. Every
 /// success path of `collect` owes this sweep, and the dirs are PID-suffixed,
