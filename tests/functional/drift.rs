@@ -6,7 +6,7 @@
 //! "would run all tests" path.
 
 use crate::{
-    cargo_affected, combined_output, commit_extra_module, git, git_head,
+    assert_success, cargo_affected, combined_output, commit_extra_module, git, git_head,
     init_git_with_initial_commit, reset_and_prune, write_two_module_project,
 };
 
@@ -26,20 +26,14 @@ fn sibling_collect_sha_status_uses_selection() {
     assert_ne!(init_sha, collect_commit);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     git(dir, &["reset", "--hard", "-q", &init_sha]);
 
     let status = cargo_affected(dir, &["affected", "status"]);
-    assert!(
-        status.status.success(),
-        "status with sibling collect_sha should succeed, got failure:\nstdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
+    assert_success(
+        &status,
+        "status with sibling collect_sha should succeed, got failure",
     );
 
     let combined = combined_output(&status);
@@ -88,20 +82,14 @@ fn missing_collect_sha_status_widens_to_all_tests() {
     let collect_commit = commit_extra_module(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     reset_and_prune(dir, &init_sha, &collect_commit);
 
     let status = cargo_affected(dir, &["affected", "status"]);
-    assert!(
-        status.status.success(),
-        "status with a missing collect_sha should succeed, got failure:\nstdout=\n{}\nstderr=\n{}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
+    assert_success(
+        &status,
+        "status with a missing collect_sha should succeed, got failure",
     );
 
     let stdout = String::from_utf8_lossy(&status.stdout);

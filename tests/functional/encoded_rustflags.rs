@@ -15,7 +15,8 @@
 //! same build.
 
 use crate::{
-    cargo_affected_with_env, combined_output, function_range_rows, init_git_with_initial_commit,
+    assert_success, cargo_affected_with_env, combined_output, function_range_rows,
+    init_git_with_initial_commit,
 };
 
 fn encoded(args: &[&str]) -> String {
@@ -66,11 +67,7 @@ fn encoded_rustflags_are_honored_and_fingerprinted() {
     let env = [("CARGO_ENCODED_RUSTFLAGS", first.as_str())];
 
     let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
-    assert!(
-        collect.status.success(),
-        "collect with CARGO_ENCODED_RUSTFLAGS failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect with CARGO_ENCODED_RUSTFLAGS failed");
 
     // The gated test ran under instrumentation: a real function range for it.
     assert!(
@@ -82,7 +79,7 @@ fn encoded_rustflags_are_honored_and_fingerprinted() {
     // Same encoded flags: the collected baseline is a hit.
     let status = cargo_affected_with_env(dir, &["affected", "status"], &env);
     let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
+    assert_success(&status, "status failed");
     assert!(
         out.contains("cache=hit"),
         "expected a cache hit under unchanged encoded flags:\n{out}"
@@ -96,7 +93,7 @@ fn encoded_rustflags_are_honored_and_fingerprinted() {
         &[("CARGO_ENCODED_RUSTFLAGS", second.as_str())],
     );
     let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
+    assert_success(&status, "status failed");
     assert!(
         out.contains("cache=miss-fingerprint") && out.contains("CARGO_ENCODED_RUSTFLAGS"),
         "expected a fingerprint miss naming CARGO_ENCODED_RUSTFLAGS:\n{out}"

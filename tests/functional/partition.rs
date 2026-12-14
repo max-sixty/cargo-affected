@@ -11,7 +11,9 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::{cargo_affected, combined_output, init_git_with_initial_commit, replace_in_file};
+use crate::{
+    assert_success, cargo_affected, combined_output, init_git_with_initial_commit, replace_in_file,
+};
 
 /// Four tests, all covering one function, so a single edit makes the whole
 /// suite affected and the selection is the same set every shard starts from.
@@ -25,11 +27,7 @@ fn partition_shards_together_run_the_whole_selection() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Every test calls `shared`, so this edit makes all four affected while
     // leaving them passing.
@@ -87,7 +85,7 @@ fn run_shard(dir: &Path, partition: Option<&str>) -> BTreeSet<String> {
     }
     let out = cargo_affected(dir, &args);
     let combined = combined_output(&out);
-    assert!(out.status.success(), "run {args:?} failed:\n{combined}");
+    assert_success(&out, &format!("run {args:?} failed"));
     assert!(
         combined.contains("4 tests to run"),
         "the selection must be the full affected set regardless of \

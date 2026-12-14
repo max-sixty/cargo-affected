@@ -14,8 +14,8 @@
 use std::path::Path;
 
 use crate::{
-    cargo_affected, combined_output, git, init_git_with_initial_commit, replace_in_file,
-    write_two_module_project,
+    assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
+    replace_in_file, write_two_module_project,
 };
 
 #[test]
@@ -26,11 +26,7 @@ fn new_integration_test_is_selected_and_tagged() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Add a test that didn't exist at collect time. It has no row in the DB,
     // so the only way for it to surface is via the nextest-list new-test path.
@@ -43,10 +39,7 @@ fn new_integration_test_is_selected_and_tagged() {
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
     let out = combined_output(&status);
-    assert!(
-        status.status.success(),
-        "status (with new test) failed:\n{out}"
-    );
+    assert_success(&status, "status (with new test) failed");
 
     assert!(
         out.contains("test_brand_new (new)"),
@@ -71,20 +64,12 @@ fn ignored_test_not_perpetually_new() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Clean tree: the only test missing from the DB is the ignored one. It
     // must NOT surface as a new test.
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status failed");
     let combined = combined_output(&status);
     assert!(
         !combined.contains("(new)"),
@@ -99,11 +84,7 @@ fn ignored_test_not_perpetually_new() {
     // coverage and SHOULD be picked up as new.
     replace_in_file(&dir.join("src/lib.rs"), "    #[ignore]\n", "");
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status after un-ignore failed: {}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status after un-ignore failed");
     let combined = combined_output(&status);
     assert!(
         combined.contains("test_ignored (new)"),
@@ -128,11 +109,7 @@ fn newly_ignored_test_excluded_from_affected() {
     // Collect while test_add runs normally — coverage rows for `add` get
     // anchored at HEAD.
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "initial collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "initial collect failed");
 
     // Mark test_add `#[ignore]` AND modify add()'s body. The diff hunk on
     // add() overlaps test_add's coverage rows; before the fix, that pulled
@@ -149,11 +126,7 @@ fn newly_ignored_test_excluded_from_affected() {
 
     // status: the only test is now ignored, so the selection must be empty.
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status failed");
     let combined = combined_output(&status);
     assert!(
         !combined.contains("test_add"),
@@ -163,12 +136,9 @@ fn newly_ignored_test_excluded_from_affected() {
     // run: with the only-affected test now ignored, run must exit 0 via the
     // empty-selection short-circuit — not propagate nextest exit 4.
     let run = cargo_affected(dir, &["affected", "run"]);
-    assert!(
-        run.status.success(),
-        "run with only a newly-ignored affected test must exit 0 (no \
-         nextest invocation), got status={:?}:\n{}",
-        run.status.code(),
-        combined_output(&run),
+    assert_success(
+        &run,
+        "run with only a newly-ignored affected test must exit 0 (no nextest invocation)",
     );
 }
 
@@ -188,11 +158,7 @@ fn run_with_positional_filter_excludes_unmatching_new_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Add a new test that doesn't match the positional filter we'll run with.
     // `test_brand_new` has no `add` substring, so the positional filter will
@@ -206,12 +172,9 @@ fn run_with_positional_filter_excludes_unmatching_new_tests() {
     .unwrap();
 
     let run = cargo_affected(dir, &["affected", "run", "-v", "--", "add"]);
-    assert!(
-        run.status.success(),
-        "run with a positional filter that excludes the new test must exit 0, \
-         got status={:?}:\n{}",
-        run.status.code(),
-        combined_output(&run),
+    assert_success(
+        &run,
+        "run with a positional filter that excludes the new test must exit 0",
     );
     let combined = combined_output(&run);
     assert!(
@@ -266,21 +229,13 @@ fn new_test_detection_uses_run_features() {
 
     // Collect with no features — only the base test is built and recorded.
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Run with --features extra on a clean tree. test_extra exists only in
     // the featured build and is absent from the DB, so it is a new test —
     // but only if the listing is built with --features too.
     let run = cargo_affected(dir, &["affected", "run", "-v", "--", "--features", "extra"]);
-    assert!(
-        run.status.success(),
-        "run failed: output:\n{}",
-        combined_output(&run)
-    );
+    assert_success(&run, "run failed");
     let combined = combined_output(&run);
     assert!(
         combined.contains("test_extra (new)"),
@@ -310,20 +265,12 @@ fn status_prediction_uses_run_features() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Without the passthrough, the featured test isn't built and so isn't
     // there to find — the honest answer for the build being described.
     let bare = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        bare.status.success(),
-        "status failed: {}",
-        combined_output(&bare)
-    );
+    assert_success(&bare, "status failed");
     let bare = combined_output(&bare);
     assert!(
         !bare.contains("test_extra"),
@@ -335,11 +282,7 @@ fn status_prediction_uses_run_features() {
         dir,
         &["affected", "status", "-v", "--", "--features", "extra"],
     );
-    assert!(
-        status.status.success(),
-        "status --features failed: output:\n{}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status --features failed");
     let combined = combined_output(&status);
     assert!(
         combined.contains("test_extra (new)"),

@@ -1,7 +1,9 @@
 //! `cargo affected clean` wipes coverage data, after which `status` should
 //! report there's nothing to compare against.
 
-use crate::{cargo_affected, init_git_with_initial_commit, write_two_module_project};
+use crate::{
+    assert_success, cargo_affected, init_git_with_initial_commit, write_two_module_project,
+};
 
 #[test]
 fn clean_then_status_reports_no_coverage() {
@@ -11,15 +13,11 @@ fn clean_then_status_reports_no_coverage() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Sanity: pre-clean status should show tracked tests.
     let pre = cargo_affected(dir, &["affected", "status"]);
-    assert!(pre.status.success());
+    assert_success(&pre, "pre-clean status failed");
     let pre_stdout = String::from_utf8_lossy(&pre.stdout);
     assert!(
         pre_stdout.contains("tests tracked"),
@@ -30,11 +28,7 @@ fn clean_then_status_reports_no_coverage() {
     // concurrent writers don't get orphaned). The file remains on disk; the
     // tables are empty.
     let clean = cargo_affected(dir, &["affected", "clean"]);
-    assert!(
-        clean.status.success(),
-        "clean failed: stderr={}",
-        String::from_utf8_lossy(&clean.stderr)
-    );
+    assert_success(&clean, "clean failed");
     let clean_stderr = String::from_utf8_lossy(&clean.stderr);
     assert!(
         clean_stderr.contains("cleared"),
@@ -55,7 +49,7 @@ fn clean_then_status_reports_no_coverage() {
     // Post-clean status: DB exists but is empty → "no coverage data yet"
     // path, with the `cargo affected collect` hint.
     let post = cargo_affected(dir, &["affected", "status"]);
-    assert!(post.status.success());
+    assert_success(&post, "post-clean status failed");
     let post_stdout = String::from_utf8_lossy(&post.stdout);
     assert!(
         post_stdout.contains("no coverage data yet"),
@@ -76,11 +70,7 @@ fn clean_with_no_db_is_noop() {
 
     // No collect was run — there's no DB.
     let clean = cargo_affected(dir, &["affected", "clean"]);
-    assert!(
-        clean.status.success(),
-        "clean on a fresh project should succeed: {}",
-        String::from_utf8_lossy(&clean.stderr)
-    );
+    assert_success(&clean, "clean on a fresh project should succeed");
     let stderr = String::from_utf8_lossy(&clean.stderr);
     assert!(
         stderr.contains("no coverage database found"),

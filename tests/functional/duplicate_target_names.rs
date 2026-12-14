@@ -19,8 +19,8 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::{
-    cargo_affected_with_env, combined_output, distinct_stored, git, init_git_with_initial_commit,
-    replace_in_file,
+    assert_success, cargo_affected_with_env, combined_output, distinct_stored, git,
+    init_git_with_initial_commit, replace_in_file,
 };
 
 /// Two-member virtual workspace, both with `tests/builds.rs` containing a
@@ -83,11 +83,7 @@ fn duplicate_basename_with_stripped_debuginfo_resolves_correctly() {
 
     let collect = cargo_affected_stripped(dir, &["affected", "collect"]);
     let collect_stderr = String::from_utf8_lossy(&collect.stderr);
-    assert!(
-        collect.status.success(),
-        "collect failed: stderr=\n{collect_stderr}\nstdout=\n{}",
-        String::from_utf8_lossy(&collect.stdout)
-    );
+    assert_success(&collect, "collect failed");
     // A `binary_id` the shim can't resolve is a *soft* failure: that test
     // lands as `Skipped` and collect still exits 0 on whatever the other
     // binary produced, so `status.success()` above doesn't cover it.
@@ -135,12 +131,7 @@ fn duplicate_basename_with_stripped_debuginfo_resolves_correctly() {
     );
 
     let run = cargo_affected_stripped(dir, &["affected", "run", "-v"]);
-    let run_stderr = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        run.status.success(),
-        "run failed: stderr=\n{run_stderr}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stdout)
-    );
+    assert_success(&run, "run failed");
     let combined = combined_output(&run);
     // The mock-stub `builds` test must run because its package's lib changed
     // (per-target sentinels include the package's own lib root). The
@@ -164,11 +155,7 @@ fn duplicate_basename_with_stripped_debuginfo_resolves_correctly() {
     git(dir, &["commit", "-q", "-m", "edit mock-stub touch"]);
     let recollect = cargo_affected_stripped(dir, &["affected", "collect"]);
     let recollect_stderr = String::from_utf8_lossy(&recollect.stderr);
-    assert!(
-        recollect.status.success(),
-        "second collect after edit failed: stderr=\n{recollect_stderr}\nstdout=\n{}",
-        String::from_utf8_lossy(&recollect.stdout)
-    );
+    assert_success(&recollect, "second collect after edit failed");
     assert!(
         !recollect_stderr.contains("produced no coverage"),
         "post-edit collect must not drop a test's coverage; stderr:\n{recollect_stderr}"

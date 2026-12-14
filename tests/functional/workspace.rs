@@ -21,7 +21,10 @@
 
 use std::path::Path;
 
-use crate::{cargo_affected, distinct_stored, git, init_git_with_initial_commit, replace_in_file};
+use crate::{
+    assert_success, cargo_affected, distinct_stored, git, init_git_with_initial_commit,
+    replace_in_file,
+};
 
 fn write_workspace(dir: &Path, ws_name: &str) {
     // Virtual workspace: root has only [workspace], no [package]. Two members.
@@ -147,12 +150,7 @@ fn workspace_collect_finds_all_tests_across_targets() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&collect.stderr),
-        String::from_utf8_lossy(&collect.stdout)
-    );
+    assert_success(&collect, "collect failed");
 
     let db_path = dir.join("target/affected/coverage.db");
     assert!(
@@ -180,11 +178,7 @@ fn editing_lib_in_one_member_does_not_pull_in_unrelated_member() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit at the top of math/src/lib.rs — above any function range, so
     // selection is driven by the per-target sentinel for math/src/lib.rs.
@@ -197,11 +191,7 @@ fn editing_lib_in_one_member_does_not_pull_in_unrelated_member() {
     );
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    assert_success(&status, "status failed");
     let stdout = String::from_utf8_lossy(&status.stdout);
 
     // Within-package structural guarantee: every test in math runs.
@@ -232,11 +222,7 @@ fn editing_integration_test_does_not_pull_in_lib_unit_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit the integration test file. Per-target narrowing: the lib's unit
     // test (`test_math_add`) is in a different compilation unit and does
@@ -248,11 +234,7 @@ fn editing_integration_test_does_not_pull_in_lib_unit_tests() {
     );
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    assert_success(&status, "status failed");
     let stdout = String::from_utf8_lossy(&status.stdout);
 
     assert!(
@@ -280,11 +262,7 @@ fn editing_dep_lib_pulls_in_dependent_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit at the top of strings/src/lib.rs. math depends on strings, so
     // every math test (lib unit + integration) must be re-selected — the
@@ -298,11 +276,7 @@ fn editing_dep_lib_pulls_in_dependent_tests() {
     );
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        String::from_utf8_lossy(&status.stderr)
-    );
+    assert_success(&status, "status failed");
     let stdout = String::from_utf8_lossy(&status.stdout);
 
     assert!(

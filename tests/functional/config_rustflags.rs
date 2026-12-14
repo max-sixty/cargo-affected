@@ -28,7 +28,7 @@
 use std::path::Path;
 
 use crate::{
-    cargo_affected, cargo_affected_with_env, combined_output, function_range_rows,
+    assert_success, cargo_affected, cargo_affected_with_env, combined_output, function_range_rows,
     init_git_with_initial_commit,
 };
 
@@ -86,7 +86,7 @@ mod env_tests {
 fn assert_status_hits_cache(dir: &Path, env: &[(&str, &str)]) {
     let status = cargo_affected_with_env(dir, &["affected", "status"], env);
     let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
+    assert_success(&status, "status failed");
     assert!(out.contains("cache=hit"), "expected a cache hit:\n{out}");
     assert!(
         !out.contains("(new)"),
@@ -101,11 +101,7 @@ fn assert_config_flags_reach_collect(package: &str, cargo_config: &str) {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
@@ -185,7 +181,7 @@ fn env_rustflags_override_included_config_rustflags() {
 
     let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
 
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
@@ -213,7 +209,7 @@ fn build_rustflags_env_merges_with_config_rustflags() {
 
     let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
     for test in ["answer_is_42", "answer_from_env_cfg"] {
         assert!(
             function_range_rows(dir, test) > 0,
@@ -254,7 +250,7 @@ fn included_build_target_is_fine_when_env_sets_the_target() {
 
     let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
@@ -280,7 +276,7 @@ fn target_tier_rustflags_win_over_merged_build_rustflags() {
 
     let collect = cargo_affected_with_env(dir, &["affected", "collect"], &env);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
@@ -317,7 +313,7 @@ fn included_rustflags_for_an_unused_target_dont_block_native_collect() {
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"
@@ -347,7 +343,7 @@ fn included_build_rustflags_dont_block_collect_when_a_target_tier_wins() {
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
     let out = combined_output(&collect);
-    assert!(collect.status.success(), "collect failed:\n{out}");
+    assert_success(&collect, "collect failed");
     assert!(
         function_range_rows(dir, "answer_is_42") > 0,
         "expected per-test coverage rows for answer_is_42:\n{out}"

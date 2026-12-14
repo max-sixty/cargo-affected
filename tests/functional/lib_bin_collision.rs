@@ -18,7 +18,8 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::{
-    cargo_affected_with_env, combined_output, distinct_stored, init_git_with_initial_commit,
+    assert_success, cargo_affected_with_env, combined_output, distinct_stored,
+    init_git_with_initial_commit,
 };
 
 /// Single-crate project with a `[lib]` and `[[bin]]` whose target names
@@ -118,11 +119,7 @@ fn lib_bin_same_basename_resolves_via_nextest_binary_id() {
 
     let collect = cargo_affected_stripped(dir, &["affected", "collect"]);
     let stderr = String::from_utf8_lossy(&collect.stderr);
-    assert!(
-        collect.status.success(),
-        "collect failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
     // Every test must produce coverage. A `binary_id` the shim can't resolve
     // is a *soft* failure — that test lands as `Skipped` and collect still
     // exits 0 on the other binary's rows — so the exit status above proves
@@ -147,10 +144,7 @@ fn lib_bin_same_basename_resolves_via_nextest_binary_id() {
     // stem collides.
     let recollect = cargo_affected_stripped(dir, &["affected", "collect"]);
     let combined = combined_output(&recollect);
-    assert!(
-        recollect.status.success(),
-        "second collect failed: {combined}"
-    );
+    assert_success(&recollect, "second collect failed");
     assert!(
         !combined.contains("produced no coverage"),
         "second collect must not regress: {combined}",

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use crate::{
-    assert_no_staging_dirs, cargo_affected, combined_output, init_git_with_initial_commit,
+    assert_no_staging_dirs, assert_success, cargo_affected, init_git_with_initial_commit,
     replace_in_file,
 };
 
@@ -157,11 +157,7 @@ fn spawned_executable_coverage_selects_its_test() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
     assert_no_staging_dirs(dir, "collect");
 
     let child = rows(dir, "launches_child");
@@ -205,11 +201,7 @@ fn spawned_executable_coverage_selects_its_test() {
 
     replace_in_file(&dir.join("src/logic.rs"), "40 + 2", "41 + 1");
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
-    assert!(
-        status.status.success(),
-        "status failed: {}",
-        combined_output(&status)
-    );
+    assert_success(&status, "status failed");
     let stdout = String::from_utf8_lossy(&status.stdout);
     assert!(
         stdout.contains("launches_child"),

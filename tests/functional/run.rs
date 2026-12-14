@@ -6,8 +6,8 @@
 //! chosen AND that they actually ran successfully.
 
 use crate::{
-    cargo_affected, combined_output, git, init_git_with_initial_commit, replace_in_file,
-    write_two_module_project,
+    assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
+    replace_in_file, write_two_module_project,
 };
 
 #[test]
@@ -18,22 +18,13 @@ fn run_executes_only_affected_tests() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Function-body edit on `add` — only test_add should be selected and run.
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b /* edited */");
 
     let run = cargo_affected(dir, &["affected", "run", "-v"]);
-    assert!(
-        run.status.success(),
-        "run failed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout)
-    );
+    assert_success(&run, "run failed");
 
     // The selection summary goes to stderr (selection::format_summary +
     // run.rs's `eprintln!`); nextest's own progress output also goes to
@@ -92,11 +83,7 @@ fn run_forwards_fail_fast_flags_to_nextest() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Break both function bodies — each edit overlaps the corresponding test's
     // stored range, so selection picks both, and they both fail under nextest.
@@ -179,20 +166,12 @@ fn run_with_no_changes_reports_nothing_to_do() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Working tree is clean, no new tests added — `run` should short-circuit
     // before invoking nextest.
     let run = cargo_affected(dir, &["affected", "run"]);
-    assert!(
-        run.status.success(),
-        "run on clean tree failed: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "run on clean tree failed");
 
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
@@ -223,11 +202,7 @@ fn all_phantom_selection_runs_nothing_and_status_predicts_it() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Delete test_multiply outright. The deletion hunk covers exactly the
     // lines of its own stored range, so test_multiply is the whole selection
@@ -242,11 +217,7 @@ fn all_phantom_selection_runs_nothing_and_status_predicts_it() {
 
     let run = cargo_affected(dir, &["affected", "run", "-v"]);
     let combined = combined_output(&run);
-    assert!(
-        run.status.success(),
-        "run with an all-phantom selection must exit 0, got {:?}:\n{combined}",
-        run.status.code()
-    );
+    assert_success(&run, "run with an all-phantom selection must exit 0");
 
     assert!(
         combined.contains("no longer in the nextest listing"),
@@ -268,7 +239,7 @@ fn all_phantom_selection_runs_nothing_and_status_predicts_it() {
     // would run" above a note saying the only selected test would be skipped.
     let status = cargo_affected(dir, &["affected", "status"]);
     let status_text = combined_output(&status);
-    assert!(status.status.success(), "status failed: {status_text}");
+    assert_success(&status, "status failed");
     assert!(
         status_text.contains("no longer in the nextest listing"),
         "expected status to carry the phantom notice, got:\n{status_text}"
@@ -300,11 +271,7 @@ fn run_reports_committed_uncovered_change_as_uncovered() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Commit the edit, so `git status` is clean but HEAD is one commit ahead
     // of the collect_sha.
@@ -316,11 +283,7 @@ fn run_reports_committed_uncovered_change_as_uncovered() {
         ("run", cargo_affected(dir, &["affected", "run"])),
         ("status", cargo_affected(dir, &["affected", "status"])),
     ] {
-        assert!(
-            out.status.success(),
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_success(&out, &format!("{cmd} failed"));
         let text = combined_output(&out);
         assert!(
             text.contains("no tests cover the changed lines"),
@@ -356,11 +319,7 @@ fn run_after_diff_collect_reports_no_changes() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Edit and commit a covered function, then update only the affected rows.
     // `test_greet` re-anchors at the new HEAD; `test_add` and `test_multiply`
@@ -382,21 +341,13 @@ fn run_after_diff_collect_reports_no_changes() {
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "rewrite greet"]);
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert!(
-        diff.status.success(),
-        "collect --diff failed: {}",
-        String::from_utf8_lossy(&diff.stderr)
-    );
+    assert_success(&diff, "collect --diff failed");
 
     for (cmd, out) in [
         ("run", cargo_affected(dir, &["affected", "run"])),
         ("status", cargo_affected(dir, &["affected", "status"])),
     ] {
-        assert!(
-            out.status.success(),
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_success(&out, &format!("{cmd} failed"));
         let text = combined_output(&out);
         assert!(
             text.contains("no changes since the newest collect_sha"),
@@ -430,11 +381,7 @@ fn run_reports_a_filtered_out_selection_as_filtered() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // `greet` lives in strings.rs, so only `test_greet` is affected — and
     // strings.rs is not a crate root, so no sentinel widens the selection.
@@ -464,11 +411,7 @@ fn run_reports_a_filtered_out_selection_as_filtered() {
             cargo_affected(dir, &["affected", "status", "-v", "--", "test_add"]),
         ),
     ] {
-        assert!(
-            out.status.success(),
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_success(&out, &format!("{cmd} failed"));
         let text = combined_output(&out);
         assert!(
             !text.contains("no tests cover the changed lines"),
@@ -525,11 +468,7 @@ fn uncovered_change_is_not_blamed_on_a_permanently_excluded_test() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     replace_in_file(&dir.join("src/untested.rs"), "x + 1", "x + 2");
 
@@ -537,11 +476,7 @@ fn uncovered_change_is_not_blamed_on_a_permanently_excluded_test() {
         ("run", cargo_affected(dir, &["affected", "run", "-v"])),
         ("status", cargo_affected(dir, &["affected", "status", "-v"])),
     ] {
-        assert!(
-            out.status.success(),
-            "{cmd} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert_success(&out, &format!("{cmd} failed"));
         let text = combined_output(&out);
         assert!(
             text.contains("no tests cover the changed lines"),

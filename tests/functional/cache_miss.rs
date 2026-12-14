@@ -12,8 +12,8 @@
 //! runs as normal.
 
 use crate::{
-    cargo_affected, cargo_affected_with_env, combined_output, commit_extra_module, git, git_head,
-    init_git_with_initial_commit, reset_and_prune, write_two_module_project,
+    assert_success, cargo_affected, cargo_affected_with_env, combined_output, commit_extra_module,
+    git, git_head, init_git_with_initial_commit, reset_and_prune, write_two_module_project,
 };
 
 #[test]
@@ -27,12 +27,7 @@ fn run_executes_full_suite_when_no_coverage_data() {
     // still succeed by running every test, with a stderr notice explaining
     // why selection wasn't computed.
     let run = cargo_affected(dir, &["affected", "run"]);
-    assert!(
-        run.status.success(),
-        "run with no coverage should succeed by running all: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
-    );
+    assert_success(&run, "run with no coverage should succeed by running all");
 
     let combined = combined_output(&run);
 
@@ -72,7 +67,7 @@ fn run_executes_full_suite_outside_a_git_repository() {
         &[("GIT_CEILING_DIRECTORIES", ceiling.as_ref())],
     );
     let combined = combined_output(&run);
-    assert!(run.status.success(), "run outside git failed:\n{combined}");
+    assert_success(&run, "run outside git failed");
     assert!(
         combined.contains("running all tests"),
         "expected cache-miss notice, got:\n{combined}"
@@ -94,11 +89,7 @@ fn run_uses_selection_when_collect_sha_is_sibling() {
     assert_ne!(init_sha, collect_commit);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     // Reset HEAD back to the initial commit. The collect_sha is still in the
     // repo (loose object via reflog), just on a sibling lineage — which is
@@ -106,12 +97,7 @@ fn run_uses_selection_when_collect_sha_is_sibling() {
     git(dir, &["reset", "--hard", "-q", &init_sha]);
 
     let run = cargo_affected(dir, &["affected", "run"]);
-    assert!(
-        run.status.success(),
-        "run on sibling collect_sha should succeed: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
-    );
+    assert_success(&run, "run on sibling collect_sha should succeed");
 
     let combined = combined_output(&run);
 
@@ -150,20 +136,14 @@ fn run_executes_full_suite_when_collect_sha_is_missing() {
     let collect_commit = commit_extra_module(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed: {}",
-        String::from_utf8_lossy(&collect.stderr)
-    );
+    assert_success(&collect, "collect failed");
 
     reset_and_prune(dir, &init_sha, &collect_commit);
 
     let run = cargo_affected(dir, &["affected", "run"]);
-    assert!(
-        run.status.success(),
-        "run with a pruned collect_sha should succeed by running all: stderr=\n{}\nstdout=\n{}",
-        String::from_utf8_lossy(&run.stderr),
-        String::from_utf8_lossy(&run.stdout),
+    assert_success(
+        &run,
+        "run with a pruned collect_sha should succeed by running all",
     );
 
     let combined = combined_output(&run);

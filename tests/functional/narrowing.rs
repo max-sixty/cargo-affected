@@ -5,7 +5,7 @@
 //! than a file-level cache.
 
 use crate::{
-    cargo_affected, combined_output, distinct_stored, init_git_with_initial_commit,
+    assert_success, cargo_affected, combined_output, distinct_stored, init_git_with_initial_commit,
     replace_in_file, write_two_module_project,
 };
 
@@ -17,11 +17,7 @@ fn function_body_edit_selects_only_that_test() {
     init_git_with_initial_commit(dir);
 
     let collect = cargo_affected(dir, &["affected", "collect"]);
-    assert!(
-        collect.status.success(),
-        "collect failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
 
     // Sanity-check that the DB picked up all three tests and anchored their
     // rows to a real collect_sha. The DB is a black box for the rest of the
@@ -52,7 +48,7 @@ fn function_body_edit_selects_only_that_test() {
 
     let status = cargo_affected(dir, &["affected", "status", "-v"]);
     let out = combined_output(&status);
-    assert!(status.status.success(), "status failed:\n{out}");
+    assert_success(&status, "status failed");
 
     assert!(
         out.contains("test_add"),
@@ -84,11 +80,7 @@ fn collect_keeps_tests_whose_names_sanitize_identically() {
     // Serial execution makes result overwrites deterministic, independently
     // of the additional profraw-directory race under parallel execution.
     let collect = cargo_affected(dir, &["affected", "collect", "--", "--test-threads=1"]);
-    assert!(
-        collect.status.success(),
-        "collect failed:\n{}",
-        combined_output(&collect)
-    );
+    assert_success(&collect, "collect failed");
     let names = distinct_stored(dir, "test_name", None);
     for name in ["a::b", "a__b", "café", "cafè"] {
         assert!(

@@ -4,7 +4,8 @@
 //! working tree happened to look like at compile time.
 
 use crate::{
-    cargo_affected, init_git_with_initial_commit, replace_in_file, write_two_module_project,
+    assert_success, cargo_affected, combined_output, init_git_with_initial_commit, replace_in_file,
+    write_two_module_project,
 };
 
 #[test]
@@ -20,8 +21,8 @@ fn collect_refuses_dirty_tree_by_default() {
     let out = cargo_affected(dir, &["affected", "collect"]);
     assert!(
         !out.status.success(),
-        "collect should refuse a dirty tree, but exited 0; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
+        "collect should refuse a dirty tree, but exited 0:\n{}",
+        combined_output(&out)
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -46,11 +47,7 @@ fn collect_with_allow_dirty_proceeds_with_warning() {
     replace_in_file(&dir.join("src/math.rs"), "a + b", "a + b + 0");
 
     let out = cargo_affected(dir, &["affected", "collect", "--allow-dirty"]);
-    assert!(
-        out.status.success(),
-        "collect --allow-dirty should succeed; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_success(&out, "collect --allow-dirty should succeed");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("dirty working tree"),
