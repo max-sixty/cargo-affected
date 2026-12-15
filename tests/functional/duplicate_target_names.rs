@@ -86,7 +86,7 @@ fn duplicate_basename_with_stripped_debuginfo_resolves_correctly() {
     assert_success(&collect, "collect failed");
     // A `binary_id` the shim can't resolve is a *soft* failure: that test
     // lands as `Skipped` and collect still exits 0 on whatever the other
-    // binary produced, so `status.success()` above doesn't cover it.
+    // binary produced, so `assert_success` above doesn't cover it.
     // `collect` prints this line for any skip.
     assert!(
         !collect_stderr.contains("produced no coverage"),

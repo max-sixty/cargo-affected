@@ -1,9 +1,13 @@
-//! `cargo affected run` actually executes only the affected tests.
+//! `cargo affected run` executes only the affected tests, and reports why
+//! when it runs none.
 //!
-//! Until this scenario, the suite only exercised `status` (the dry-run view).
-//! `run` invokes nextest under the hood — we capture its output and the
-//! selection layer's `-v` listing to verify both that the right tests were
-//! chosen AND that they actually ran successfully.
+//! `run` invokes nextest under the hood, so these scenarios read its output
+//! alongside the selection layer's `-v` listing: that the right tests were
+//! chosen *and* ran, that nextest's own flags and exit code pass through
+//! untouched, and that an empty plan names its actual cause — no changes, an
+//! uncovered change, a filter that removed the affected tests, or a selection
+//! made only of deleted tests. Where `status` must predict the same outcome,
+//! the scenario runs both commands.
 
 use crate::{
     assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
@@ -150,12 +154,19 @@ fn run_forwards_fail_fast_flags_to_nextest() {
     );
 
     // Exit code is whatever nextest produced — nextest uses 100 for test
-    // failures. cargo-affected must propagate it untouched.
-    assert_eq!(
-        nff.status.code(),
-        Some(100),
-        "expected nextest's test-failure exit code (100) to propagate"
-    );
+    // failures. cargo-affected must propagate it untouched, under every
+    // fail-fast mode.
+    for (mode, out) in [
+        ("default", &default),
+        ("--no-fail-fast", &nff),
+        ("--max-fail=2", &mf2),
+    ] {
+        assert_eq!(
+            out.status.code(),
+            Some(100),
+            "expected nextest's test-failure exit code (100) to propagate under {mode}"
+        );
+    }
 }
 
 #[test]

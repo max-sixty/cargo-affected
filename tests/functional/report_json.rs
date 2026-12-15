@@ -17,17 +17,9 @@
 //! `selection.changed_files` with the artifact itself.
 
 use crate::{
-    assert_success, cargo_affected, init_git_with_initial_commit, replace_in_file,
+    assert_success, cargo_affected, init_git_with_initial_commit, read_report, replace_in_file,
     write_two_module_project,
 };
-
-/// Read and parse a report the CLI just wrote.
-fn read_report(path: &std::path::Path) -> serde_json::Value {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("expected a report at {}: {e}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|e| panic!("report at {} is not valid JSON: {e}", path.display()))
-}
 
 /// Selection-mode report with `--report-detail full`: every documented section
 /// is populated, the enum spellings match the doc, and the two count
