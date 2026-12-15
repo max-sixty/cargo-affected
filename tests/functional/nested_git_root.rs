@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 
 use crate::{
     assert_success, cargo_affected, combined_output, git, init_git_with_initial_commit,
-    replace_in_file,
+    read_report, replace_in_file,
 };
 
 fn write_nested_member(repo: &Path) {
@@ -102,8 +102,7 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
         ],
     );
     assert_success(&status, "status failed");
-    let report: serde_json::Value =
-        serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let report = read_report(&report_path);
     assert_eq!(report["cache"]["status"], "hit-exact");
     assert_eq!(report["selection"]["summary"]["selected"], 1);
     assert_eq!(

@@ -29,7 +29,8 @@ Helpers in `main.rs`: `cargo_affected`, `cargo_affected_with_env` (for scenarios
 that need to influence the build, e.g. `RUSTFLAGS`), `git`, `git_head`,
 `combined_output`, `assert_success` (how a scenario checks that a run exited 0;
 a failure panics with the exit status and the whole combined output),
-`replace_in_file`, `init_git_with_initial_commit`,
+`read_report` (the parsed `--report-json` artifact), `replace_in_file`,
+`init_git_with_initial_commit`,
 `write_two_module_project`, `commit_extra_module` and `reset_and_prune` (a
 collect_sha off HEAD's lineage: sibling, then missing), `function_range_rows`
 (stored rows that are real function ranges, not crate-root sentinels),
