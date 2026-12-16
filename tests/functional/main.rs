@@ -250,7 +250,7 @@ pub(crate) fn reset_and_prune(dir: &Path, to: &str, pruned: &str) {
 /// `line_end` of a crate-root sentinel row: `CRATE_ROOT_SENTINEL_END` in
 /// `src/coverage.rs`, hard-coded because that constant is `pub(crate)` in a
 /// bin-only crate.
-const CRATE_ROOT_SENTINEL_END: i64 = i64::MAX;
+pub(crate) const CRATE_ROOT_SENTINEL_END: i64 = i64::MAX;
 
 /// Count the `test_regions` rows that are real function ranges rather than
 /// crate-root sentinels, for tests whose name contains `test` (`""` counts

@@ -12,7 +12,7 @@ use std::path::Path;
 
 use crate::{
     assert_no_staging_dirs, assert_success, cargo_affected, init_git_with_initial_commit,
-    replace_in_file,
+    replace_in_file, CRATE_ROOT_SENTINEL_END,
 };
 
 fn write_project(dir: &Path) {
@@ -142,11 +142,13 @@ fn rows(dir: &Path, test: &str) -> Vec<(String, i64, i64)> {
 }
 
 fn has_function_row(rows: &[(String, i64, i64)], file: &str) -> bool {
-    rows.iter().any(|(f, _, end)| f == file && *end != i64::MAX)
+    rows.iter()
+        .any(|(f, _, end)| f == file && *end != CRATE_ROOT_SENTINEL_END)
 }
 
 fn has_sentinel(rows: &[(String, i64, i64)], file: &str) -> bool {
-    rows.iter().any(|(f, _, end)| f == file && *end == i64::MAX)
+    rows.iter()
+        .any(|(f, _, end)| f == file && *end == CRATE_ROOT_SENTINEL_END)
 }
 
 #[test]
