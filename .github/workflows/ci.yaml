@@ -44,8 +44,13 @@ jobs:
     - name: 🎨 Format
       run: cargo fmt --check
 
+    # `--locked` gates `Cargo.lock` against `Cargo.toml` at no extra cost: it
+    # fails before compiling when the lock would need rewriting. Without it a
+    # stale lock (a version bump that skipped `cargo update -p cargo-affected`,
+    # or a dependency edit) is silently updated here and only fails at
+    # `release.yaml`'s `cargo publish --locked`, after the tag is pushed.
     - name: 🔍 Clippy
-      run: cargo clippy --all-targets -- -D warnings
+      run: cargo clippy --locked --all-targets -- -D warnings
 
     # Broken intra-doc links compile fine and fail nothing else, so the only
     # thing standing between a `[`Foo`]` typo and a dead reference is this gate.
@@ -77,9 +82,8 @@ jobs:
     - name: 🪝 pre-commit
       env:
         # Mirrors the `ci.skip` list in `.pre-commit-config.yaml`: `fmt` and
-        # `clippy` duplicate the two steps above, and `cargo-lock` would add a
-        # second full build to this job. The lockfile therefore stays ungated
-        # in CI, as it was before this step existed.
+        # `clippy` duplicate the two steps above, and `cargo-lock` duplicates
+        # the `--locked` on the Clippy step.
         SKIP: fmt,clippy,cargo-lock
       run: |
         # Pinned like `cargo-nextest` and `cargo-msrv` below: floating, this
@@ -146,4 +150,4 @@ jobs:
       uses: Swatinem/rust-cache@v2
 
     - name: 🧪 Tests
-      run: cargo test
+      run: cargo test --locked
