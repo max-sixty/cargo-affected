@@ -136,11 +136,15 @@ fn nested_git_root_selects_covered_functions_and_workspace_rules() {
         .current_dir(&member)
         .output()
         .unwrap();
+    let full_out = combined_output(&full);
     assert!(
         !full.status.success(),
-        "broken full suite unexpectedly passed"
+        "broken full suite unexpectedly passed:\n{full_out}"
     );
-    assert!(combined_output(&full).contains("forty"));
+    assert!(
+        full_out.contains("forty"),
+        "expected the failing assertion's value in nextest's output:\n{full_out}"
+    );
 
     git(repo, &["checkout", "--", "member/src/logic.rs"]);
     fs::write(member.join("fixtures/test.snap"), "modified\n").unwrap();

@@ -635,12 +635,7 @@ fn diff_collect_clean_tree_exits_zero() {
     let before = row_count();
 
     let diff = cargo_affected(dir, &["affected", "collect", "--diff"]);
-    assert_eq!(
-        diff.status.code(),
-        Some(0),
-        "collect --diff on clean tree should exit 0:\n{}",
-        combined_output(&diff),
-    );
+    assert_success(&diff, "collect --diff on clean tree failed");
 
     let combined = combined_output(&diff);
     assert!(

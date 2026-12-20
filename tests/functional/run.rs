@@ -97,11 +97,11 @@ fn run_forwards_fail_fast_flags_to_nextest() {
     // Default fail-fast: nextest cancels after the first failure. With
     // --test-threads=1 the second test never starts.
     let default = cargo_affected(dir, &["affected", "run", "--", "--test-threads=1"]);
+    let default_out = combined_output(&default);
     assert!(
         !default.status.success(),
-        "default run should fail when tests fail",
+        "default run should fail when tests fail; got success:\n{default_out}",
     );
-    let default_out = combined_output(&default);
     assert!(
         default_out.contains("Cancelling"),
         "expected nextest to print its 'Cancelling due to test failure' \
@@ -125,11 +125,11 @@ fn run_forwards_fail_fast_flags_to_nextest() {
             "--no-fail-fast",
         ],
     );
+    let nff_out = combined_output(&nff);
     assert!(
         !nff.status.success(),
-        "run with --no-fail-fast should still fail when tests fail",
+        "run with --no-fail-fast should still fail when tests fail; got success:\n{nff_out}",
     );
-    let nff_out = combined_output(&nff);
     assert!(
         !nff_out.contains("Cancelling"),
         "expected --no-fail-fast to skip nextest's cancel path; got:\n{nff_out}"
@@ -164,7 +164,8 @@ fn run_forwards_fail_fast_flags_to_nextest() {
         assert_eq!(
             out.status.code(),
             Some(100),
-            "expected nextest's test-failure exit code (100) to propagate under {mode}"
+            "expected nextest's test-failure exit code (100) to propagate under {mode}:\n{}",
+            combined_output(out),
         );
     }
 }
