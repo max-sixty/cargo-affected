@@ -31,7 +31,7 @@
 //!    overlaps and re-selects the test.
 //! 3. `cargo nextest list --message-format json`, with `-C instrument-coverage`
 //!    appended to the rustflags cargo would otherwise use — environment or
-//!    `.cargo/config.toml`, see [`resolve_user_rustflags`] — and passed through
+//!    `.cargo/config.toml`, see [`resolve_user_build`] — and passed through
 //!    an environment variable cargo reads first (see [`coverage_rustflags`]),
 //!    to enumerate every binary and every testcase. This builds the
 //!    instrumented binaries, so the `run` below is a cache hit.
@@ -87,8 +87,8 @@ use crate::shim::{self, TestOutcome, TestResult};
 /// since one of the stored `collect_sha`s (or new tests added to the project)
 /// are rerun under instrumentation, and their rows are re-anchored at the
 /// new HEAD. Other tests' rows stay put. Errors out if there's no prior
-/// collect for the current environment, or if any stored sha is no longer
-/// reachable from HEAD.
+/// collect for the current environment, or if every stored sha is missing
+/// from the repo; tests anchored at a missing sha are rerun.
 pub(crate) fn collect(
     diff: bool,
     verbose: bool,
@@ -124,8 +124,6 @@ pub(crate) fn collect(
 
     require_nextest(project_root)?;
     let self_path = std::env::current_exe().context("failed to resolve current executable")?;
-    let target_triple = current_target();
-    let runner_config = format_runner_config(&target_triple, &self_path);
 
     let llvm_profdata = find_llvm_tool("llvm-profdata")?;
     let llvm_cov = find_llvm_tool("llvm-cov")?;
@@ -201,8 +199,9 @@ pub(crate) fn collect(
         }
     }
 
+    let user_build = resolve_user_build(project_root, nextest_args)?;
     let rustflags = coverage_rustflags(
-        resolve_user_rustflags(project_root, nextest_args)?,
+        user_build.rustflags,
         std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some(),
     )?;
 
@@ -296,8 +295,7 @@ pub(crate) fn collect(
     let mut cmd = Command::new("cargo");
     cmd.arg("nextest")
         .arg("run")
-        .arg("--config")
-        .arg(&runner_config)
+        .args(runner_config_args(&user_build.triples, &self_path))
         .arg("--target-dir")
         .arg(&build_dir)
         // `--no-tests=warn` so a filter that matches nothing real (every
@@ -1325,8 +1323,18 @@ pub(crate) struct RustFlags {
     pub(crate) value: String,
 }
 
-/// The rustflags cargo would build the test binaries with, from every source
-/// cargo reads them from.
+/// The targets cargo builds the test binaries for, and the rustflags it
+/// builds them with.
+pub(crate) struct UserBuild {
+    /// Target triples, as cargo keys `target.<triple>` config tables. The
+    /// runner shim is registered under each one.
+    pub(crate) triples: Vec<String>,
+    /// The rustflags every one of those targets resolves to.
+    pub(crate) rustflags: Vec<String>,
+}
+
+/// The targets cargo would build the test binaries for, and the rustflags it
+/// would build them with, from every source cargo reads them from.
 ///
 /// Cargo's sources are mutually exclusive — `CARGO_ENCODED_RUSTFLAGS`, then
 /// `RUSTFLAGS`, then `target.<triple>` / `target.<cfg>.rustflags`, then
@@ -1354,10 +1362,10 @@ pub(crate) struct RustFlags {
 /// `CARGO_ENCODED_RUSTFLAGS` or `RUSTFLAGS` is set. Cargo then ignores every
 /// config-file rustflags source, included or not, and cargo-config2 resolves
 /// the environment variable the same way, so there is nothing to drop.
-pub(crate) fn resolve_user_rustflags(
+pub(crate) fn resolve_user_build(
     project_root: &Path,
     nextest_args: &[String],
-) -> Result<Vec<String>> {
+) -> Result<UserBuild> {
     let env_overrides_config = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some()
         || std::env::var_os("RUSTFLAGS").is_some();
     let cli_targets = cli_targets(nextest_args);
@@ -1366,10 +1374,10 @@ pub(crate) fn resolve_user_rustflags(
     let targets = config
         .build_target_for_config(cli_targets.iter().map(String::as_str))
         .context("failed to resolve the build target")?;
+    let triples: Vec<String> = targets.iter().map(|t| t.triple().to_string()).collect();
     if !env_overrides_config {
         let target_fixed =
             !cli_targets.is_empty() || std::env::var_os("CARGO_BUILD_TARGET").is_some();
-        let triples: Vec<String> = targets.iter().map(|t| t.triple().to_string()).collect();
         let probe = load_build_tier_probe(project_root)?;
         let mut build_tier_used = false;
         for target in &targets {
@@ -1405,7 +1413,10 @@ pub(crate) fn resolve_user_rustflags(
             ),
         }
     }
-    Ok(resolved.unwrap_or_default())
+    Ok(UserBuild {
+        triples,
+        rustflags: resolved.unwrap_or_default(),
+    })
 }
 
 /// Restores cargo's merge of `CARGO_BUILD_RUSTFLAGS` into the build tier.
@@ -1522,7 +1533,7 @@ struct IncludeGuard<'a> {
 }
 
 /// Errors if a cargo config file `include`s — directly or transitively — a
-/// file that sets anything [`resolve_user_rustflags`] reads: `build.rustflags`
+/// file that sets anything [`resolve_user_build`] reads: `build.rustflags`
 /// when some target uses the build tier, `build.target`, or
 /// `target.<cfg>.rustflags` / `target.<triple>.rustflags` for one of the
 /// resolved build `triples`.
@@ -1650,7 +1661,7 @@ fn cli_targets(nextest_args: &[String]) -> Vec<String> {
     out
 }
 
-/// `user` — the flags [`resolve_user_rustflags`] found — with
+/// `user` — the flags [`resolve_user_build`] found — with
 /// `-C instrument-coverage` appended, in an environment variable cargo reads
 /// ahead of every config-file source.
 ///
@@ -1956,6 +1967,22 @@ fn find_llvm_tool(name: &str) -> Result<PathBuf> {
         "could not find {name}. Install `llvm-tools` via `rustup component add llvm-tools` \
          or ensure {name} is on PATH"
     )
+}
+
+/// `--config` arguments registering the runner shim for every build target.
+/// Cargo looks the runner up under the triple it builds for, so a host-only
+/// entry would leave a `--target` or `build.target` build running its tests
+/// without the shim — and the collect with no coverage.
+fn runner_config_args(triples: &[String], self_path: &Path) -> Vec<String> {
+    triples
+        .iter()
+        .flat_map(|triple| {
+            [
+                "--config".to_string(),
+                format_runner_config(triple, self_path),
+            ]
+        })
+        .collect()
 }
 
 /// Build the value for `--config target.<triple>.runner=…` as a TOML
@@ -2600,6 +2627,33 @@ mod tests {
         assert!(!affected.join("function-maps-789").exists());
         assert!(affected.join("build").exists(), "build dir preserved");
         assert!(affected.join("coverage.db").exists(), "DB preserved");
+    }
+
+    /// The shim is registered under the triple cargo builds for, not the
+    /// host's: with `build.target` naming another target, a host-only runner
+    /// entry never fires and collect stores no coverage.
+    #[test]
+    fn runner_is_registered_for_the_configured_build_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".cargo")).unwrap();
+        std::fs::write(
+            tmp.path().join(".cargo/config.toml"),
+            "[build]\ntarget = \"aarch64-unknown-linux-gnu\"\n",
+        )
+        .unwrap();
+        let build = resolve_user_build(tmp.path(), &[]).unwrap();
+        assert_eq!(build.triples, ["aarch64-unknown-linux-gnu"]);
+
+        let cli = ["--target".to_string(), "aarch64-apple-darwin".to_string()];
+        let build = resolve_user_build(tmp.path(), &cli).unwrap();
+        let path = PathBuf::from("/bin/cargo-affected");
+        assert_eq!(
+            runner_config_args(&build.triples, &path),
+            [
+                "--config",
+                r#"target.aarch64-apple-darwin.runner=["/bin/cargo-affected", "runner-shim"]"#,
+            ],
+        );
     }
 
     /// Both include forms cargo accepts — strings and `{ path, optional }`
