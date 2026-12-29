@@ -14,7 +14,7 @@
 //! must be editable without invalidating the cache.
 //!
 //! `.cargo/config.toml` is not hashed, although `collect` builds with the
-//! rustflags it sets (see `collect::resolve_user_rustflags`). Changing a
+//! rustflags it sets (see `collect::resolve_user_build`). Changing a
 //! config-file rustflag therefore keeps the fingerprint; only the
 //! environment-variable forms above invalidate the cache.
 //!
