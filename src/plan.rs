@@ -117,9 +117,10 @@ pub(crate) struct Assessment {
     /// Every `collect_sha` under this fingerprint, reachable or not. Empty
     /// when the fingerprint matched nothing.
     pub(crate) collect_shas: BTreeSet<String>,
-    /// Stored fingerprint snapshots — always populated on a miss (they decide
-    /// [`CacheMiss::Fingerprint`] vs [`CacheMiss::NoCoverage`]),
-    /// otherwise only when a report will consume them.
+    /// Stored fingerprint snapshots — always populated when no rows match this
+    /// fingerprint (they decide [`CacheMiss::Fingerprint`] vs
+    /// [`CacheMiss::NoCoverage`]), otherwise — including on
+    /// [`CacheMiss::NoReachableSha`] — only when a report will consume them.
     pub(crate) stored: Vec<StoredFingerprintRow>,
     pub(crate) state: CacheState,
 }
