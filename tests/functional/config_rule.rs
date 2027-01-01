@@ -144,7 +144,7 @@ fn config_rule_selects_test_for_non_rust_input_change() {
 }
 
 /// A *committed* added input (a new file since `collect_sha`) must rescue its
-/// rule's tests. This exercises the `git_added_files_since` path specifically:
+/// rule's tests. This exercises the `git_changed_files_since` path specifically:
 /// `git diff -U0` omits a new file (no OLD side) and working-tree queries don't
 /// see a committed file, so without that source the addition would be invisible
 /// and the gap would silently reopen.
@@ -160,7 +160,7 @@ fn config_rule_rescues_committed_added_input() {
     assert_success(&collect, "collect failed");
 
     // Add a brand-new input and commit it: it's an addition since collect_sha,
-    // with no modified sibling. Only `git_added_files_since` surfaces it.
+    // with no modified sibling. Only `git_changed_files_since` surfaces it.
     std::fs::create_dir_all(dir.join("data")).unwrap();
     std::fs::write(dir.join("data/new.snap"), "x\n").unwrap();
     git(dir, &["add", "data/new.snap"]);
@@ -174,6 +174,38 @@ fn config_rule_rescues_committed_added_input() {
     assert!(
         out.contains("golden_matches (config)"),
         "golden_matches should be config-selected for the added input: {out}"
+    );
+}
+
+/// A *committed* edit to a binary input must rescue its rule's tests. `git
+/// diff -U0` prints `Binary files … differ` with no `@@` hunk, and the file
+/// isn't an addition, so before every changed path was taken from the
+/// name-only diff this change reached no rule and the test was skipped.
+#[test]
+fn config_rule_rescues_committed_binary_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write_golden_project(dir, "config-rule-binary-input-sample");
+    add_affected_rule(dir, "\"data/*.bin\"", "test(=golden_matches)");
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    // A NUL byte is what makes git treat the file as binary.
+    std::fs::write(dir.join("data/golden.bin"), b"a\0b").unwrap();
+    init_git_with_initial_commit(dir);
+
+    let collect = cargo_affected(dir, &["affected", "collect"]);
+    assert_success(&collect, "collect failed");
+
+    std::fs::write(dir.join("data/golden.bin"), b"a\0c").unwrap();
+    git(dir, &["commit", "-q", "-am", "edit binary fixture"]);
+
+    let out = combined_output(&cargo_affected(dir, &["affected", "status", "-v"]));
+    assert!(
+        out.contains("1 config"),
+        "a committed binary edit should rescue the test via config: {out}"
+    );
+    assert!(
+        out.contains("golden_matches (config)"),
+        "golden_matches should be config-selected for the binary edit: {out}"
     );
 }
 

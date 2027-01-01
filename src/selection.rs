@@ -33,7 +33,7 @@ use anyhow::Result;
 use crate::collect::{plural_s, Listing};
 use crate::db::{Db, HitKind, HitReason, TestId};
 use crate::project::{
-    git_added_files_since, git_changed_line_ranges, relation_to_head, LineRange, ShaRelation,
+    git_changed_files_since, git_changed_line_ranges, relation_to_head, LineRange, ShaRelation,
 };
 
 /// Result of the selection computation.
@@ -453,17 +453,15 @@ pub(crate) struct ChangedPaths {
 /// `collect_sha`s. Computed once in [`crate::plan::plan`] and carried on the
 /// `Plan`; see [`ChangedPaths`] for which consumer wants which shape.
 ///
-/// Modified files come from the per-sha diff already computed for selection;
-/// added files (which `git diff -U0` omits — they have no OLD side) come from
-/// [`git_added_files_since`]; working-tree changes (uncommitted, staged,
-/// untracked) come from `working_tree_files` and belong to every sha's set,
-/// since they are changes relative to HEAD. Without the added-files source,
-/// a PR that adds a brand-new `.snap`/doc with no modified sibling would slip
-/// through.
+/// Each sha contributes [`git_changed_files_since`] — every path its diff
+/// names, not just the ones with line ranges, since an added, binary or
+/// mode-only change has no OLD-side hunk and would otherwise let a config
+/// rule's input change slip through. Working-tree changes (uncommitted,
+/// staged, untracked) come from `working_tree_files` and belong to every
+/// sha's set, since they are changes relative to HEAD.
 pub(crate) fn changed_paths_since(
     project_root: &Path,
     reach: &Reachability,
-    changed_ranges_by_sha: &ChangedRangesBySha,
     working_tree_files: &[String],
 ) -> Result<ChangedPaths> {
     let working: BTreeSet<String> = working_tree_files.iter().cloned().collect();
@@ -471,11 +469,7 @@ pub(crate) fn changed_paths_since(
     let mut all = working.clone();
     let mut since_newest = working;
     for sha in &reach.reachable {
-        let mut per_sha: BTreeSet<String> = changed_ranges_by_sha
-            .get(sha)
-            .map(|by_file| by_file.keys().cloned().collect())
-            .unwrap_or_default();
-        per_sha.extend(git_added_files_since(project_root, sha)?);
+        let per_sha = git_changed_files_since(project_root, sha)?;
         if newest == Some(sha) {
             since_newest.extend(per_sha.iter().cloned());
         }
