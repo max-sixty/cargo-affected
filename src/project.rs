@@ -556,13 +556,17 @@ pub(crate) fn git_changed_line_ranges(
     parse_unified_diff(&output.stdout)
 }
 
-/// Files added between `collect_sha` and the working tree (status `A`).
-/// `git_changed_line_ranges` skips these (no OLD-side hunks), and
-/// `git_changed_files` only sees uncommitted changes — so for committed
-/// additions, the diagnostic report needs this dedicated query to know
-/// the file existed in the diff at all. Returns paths relative to the
-/// Git root.
-pub(crate) fn git_added_files_since(project_root: &Path, collect_sha: &str) -> Result<Vec<String>> {
+/// Every path that differs between `collect_sha` and the working tree, as
+/// the paths config rules match against. [`git_changed_line_ranges`] can't
+/// answer this: its keys are the files with an OLD-side `@@` hunk, which
+/// leaves out added files, binary files (`Binary files … differ`, no hunk),
+/// deleted empty files and mode-only changes. [`git_changed_files`] doesn't
+/// either, since it sees only uncommitted changes. `--no-renames` keeps both
+/// sides of a rename. Returns paths relative to the Git root.
+pub(crate) fn git_changed_files_since(
+    project_root: &Path,
+    collect_sha: &str,
+) -> Result<Vec<String>> {
     run_git(
         project_root,
         &[
@@ -570,7 +574,6 @@ pub(crate) fn git_added_files_since(project_root: &Path, collect_sha: &str) -> R
             "--name-only",
             "--no-color",
             "--no-renames",
-            "--diff-filter=A",
             "-z",
             collect_sha,
         ],
@@ -1168,6 +1171,34 @@ mod tests {
             msg.contains("git diff"),
             "error should name the failing command: {msg}"
         );
+        Ok(())
+    }
+
+    /// A committed change with no OLD-side hunk — a binary edit, a deleted
+    /// empty file — still names its path, as does an added file. Each used
+    /// to be invisible to config rules once committed.
+    #[test]
+    fn changed_files_since_include_changes_without_hunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        init_repo(dir.path())?;
+        std::fs::write(dir.path().join("fixture.png"), b"a\0b")?;
+        std::fs::write(dir.path().join("empty.txt"), b"")?;
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "fixtures"]);
+        let collect_sha = git_head_sha(dir.path())?;
+
+        std::fs::write(dir.path().join("fixture.png"), b"a\0c")?;
+        std::fs::write(dir.path().join("added.txt"), b"y\n")?;
+        git(dir.path(), &["rm", "-q", "empty.txt"]);
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "edit"]);
+
+        let mut files = git_changed_files_since(dir.path(), &collect_sha)?;
+        files.sort();
+        assert_eq!(files, ["added.txt", "empty.txt", "fixture.png"]);
+        // None of the three has an OLD-side hunk, which is why the line-range
+        // diff can't stand in for this query.
+        assert!(git_changed_line_ranges(dir.path(), &collect_sha)?.is_empty());
         Ok(())
     }
 

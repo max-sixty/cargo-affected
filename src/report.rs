@@ -389,9 +389,8 @@ pub(crate) fn collect_sha_snapshots(
 ///     and the report consume the same data).
 ///   - `changed_paths`: every path that changed, unioned once by
 ///     [`crate::selection::changed_paths_since`]. It is a superset of
-///     the hunk maps' keys: working-tree changes selection considered
-///     but that produced no hunks, and committed-added files (no
-///     OLD-side, so the unified-diff parser skips them) both reach the
+///     the hunk maps' keys: untracked files, and committed changes with
+///     no OLD-side hunk (additions, binary edits, mode changes), reach the
 ///     report only through here.
 ///
 /// `tracked_by_coverage` is set in one DB query

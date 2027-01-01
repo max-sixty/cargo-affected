@@ -224,8 +224,7 @@ pub(crate) fn plan(
     let project_root = &project.workspace_root;
     let listing = nextest_list(project_root, None, None, build_args, None)?;
     let changed_ranges = selection::changed_ranges_per_sha(project_root, &reach.reachable)?;
-    let changed_paths =
-        selection::changed_paths_since(project_root, reach, &changed_ranges, changed_files)?;
+    let changed_paths = selection::changed_paths_since(project_root, reach, changed_files)?;
     let config_hits = config::config_rule_hits(project, build_args, &changed_paths.all)?;
     let selection = selection::select_with_precomputed_ranges(
         db,
