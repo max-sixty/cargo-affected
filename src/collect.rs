@@ -1037,12 +1037,15 @@ pub(crate) fn nextest_filter_expr(tests: &[TestId]) -> String {
 ///
 /// `--config-file` replaces nextest's repo-config slot
 /// (`<workspace>/.config/nextest.toml`), so the project's own config — if any
-/// — is merged in: every key it sets is preserved and only
-/// `[profile.default].default-filter` is touched, keeping the project's
+/// — is merged in: every key it sets is preserved and only `default-filter`
+/// keys are touched, keeping the project's
 /// profiles, setup-scripts, timeouts and JUnit settings intact. When the
 /// project already sets `default-filter`, the selection is intersected with
 /// it so the effective set matches the old inline-`-E` behavior (`-E` was
-/// likewise intersected with the default filter).
+/// likewise intersected with the default filter). The same goes for every
+/// other profile that sets its own `default-filter`: it replaces the default
+/// profile's rather than inheriting it, so without the intersection a
+/// forwarded `--profile` naming it would run that filter's whole set.
 pub(crate) fn write_nextest_config(project_root: &Path, filter_expr: &str) -> Result<PathBuf> {
     let project_config = project_root.join(".config").join("nextest.toml");
     let existing = match std::fs::read_to_string(&project_config) {
@@ -1056,16 +1059,35 @@ pub(crate) fn write_nextest_config(project_root: &Path, filter_expr: &str) -> Re
         .parse()
         .with_context(|| format!("failed to parse {}", project_config.display()))?;
 
-    let filter = match doc
-        .get("profile")
-        .and_then(|p| p.get("default"))
-        .and_then(|d| d.get("default-filter"))
-        .and_then(|v| v.as_str())
-    {
+    let intersect = |existing: Option<&str>| match existing {
         Some(existing) => format!("({filter_expr}) & ({existing})"),
         None => filter_expr.to_string(),
     };
-    doc["profile"]["default"]["default-filter"] = toml_edit::value(filter);
+    let default_filter = intersect(
+        doc.get("profile")
+            .and_then(|p| p.get("default"))
+            .and_then(|d| d.get("default-filter"))
+            .and_then(|v| v.as_str()),
+    );
+    doc["profile"]["default"]["default-filter"] = toml_edit::value(default_filter);
+    // Any other profile's own `default-filter` replaces the default one, so
+    // selecting that profile (`-- --profile ci`) would drop the selection.
+    // Profiles without one inherit `default`'s, set just above.
+    if let Some(profiles) = doc["profile"].as_table_like_mut() {
+        for (name, profile) in profiles.iter_mut() {
+            if name == "default" {
+                continue;
+            }
+            let Some(profile) = profile.as_table_like_mut() else {
+                continue;
+            };
+            let Some(existing) = profile.get("default-filter").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let filter = intersect(Some(existing));
+            profile.insert("default-filter", toml_edit::value(filter));
+        }
+    }
 
     let dir = affected_dir(project_root);
     std::fs::create_dir_all(&dir).context("failed to create target/affected dir")?;
@@ -2430,7 +2452,7 @@ mod tests {
         }
     }
 
-    /// `write_nextest_config` overrides only `default-filter`; every other
+    /// `write_nextest_config` touches only `default-filter`; every other
     /// setting in the project's own `.config/nextest.toml` is carried through
     /// so its profiles, setup-scripts and timeouts still apply. The fixture
     /// mirrors the shape of a real consumer's config — top-level
@@ -2509,6 +2531,41 @@ mod tests {
                 .unwrap(),
             "(test(=y)) & (not test(slow))",
         );
+    }
+
+    /// A custom profile that sets its own `default-filter` replaces the
+    /// default profile's, so `run -- --profile ci` would drop the selection and
+    /// run every test the `ci` filter admits. Each such profile carries the
+    /// intersection too; one without its own inherits it from `default`.
+    #[test]
+    fn write_nextest_config_intersects_every_profile_default_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join(".config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join("nextest.toml"),
+            "[profile.ci]\n\
+             default-filter = \"not test(flaky)\"\n\
+             \n\
+             [profile.quick]\n\
+             retries = 0\n",
+        )
+        .unwrap();
+        let config = write_nextest_config(dir.path(), "test(=y)").unwrap();
+        let doc: toml_edit::DocumentMut =
+            std::fs::read_to_string(&config).unwrap().parse().unwrap();
+        assert_eq!(
+            doc["profile"]["default"]["default-filter"]
+                .as_str()
+                .unwrap(),
+            "test(=y)",
+        );
+        assert_eq!(
+            doc["profile"]["ci"]["default-filter"].as_str().unwrap(),
+            "(test(=y)) & (not test(flaky))",
+        );
+        // Inherits from `default`, so it needs no filter of its own.
+        assert!(doc["profile"]["quick"].get("default-filter").is_none());
     }
 
     /// With no project config, a fresh one is generated carrying just the
